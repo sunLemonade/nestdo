@@ -6,10 +6,18 @@ export interface TodoCorePorts {
   storage: Storage;
 }
 
-export type TodoErrorCode = 'EMPTY_TEXT' | 'INVALID_FOCUS_MINUTES';
+export type TodoErrorCode = 'EMPTY_TEXT' | 'INVALID_FOCUS_MINUTES' | 'NOT_FOUND';
 
-export type AddTodoResult =
+export type TodoResult =
   | { ok: true; todo: Todo }
+  | { ok: false; error: TodoErrorCode };
+
+export type AddTodoResult = TodoResult;
+
+export type EditTodoResult = TodoResult;
+
+export type DeleteTodoResult =
+  | { ok: true; deletedIds: string[] }
   | { ok: false; error: TodoErrorCode };
 
 export const SCHEMA_VERSION = 1 as const;
@@ -201,6 +209,62 @@ export class TodoCore {
     this.state = nextState;
 
     return { ok: true, todo: { ...todo } };
+  }
+
+  async editTodo(id: string, text: string): Promise<EditTodoResult> {
+    const trimmed = text.trim();
+    if (trimmed.length === 0) {
+      return { ok: false, error: 'EMPTY_TEXT' };
+    }
+    const index = this.state.todos.findIndex((todo) => todo.id === id);
+    if (index === -1) {
+      return { ok: false, error: 'NOT_FOUND' };
+    }
+
+    const updated: Todo = { ...this.state.todos[index], text: trimmed };
+    const todos = [...this.state.todos];
+    todos[index] = updated;
+    const nextState: AppState = { ...this.state, todos };
+
+    await this.persist(nextState);
+    this.state = nextState;
+
+    return { ok: true, todo: { ...updated } };
+  }
+
+  async deleteTodo(id: string): Promise<DeleteTodoResult> {
+    if (!this.state.todos.some((todo) => todo.id === id)) {
+      return { ok: false, error: 'NOT_FOUND' };
+    }
+
+    const doomed = this.collectDescendantIds(id);
+    const previousTodos = this.state.todos;
+    const todos = previousTodos.filter((todo) => !doomed.has(todo.id));
+    const nextState: AppState = { ...this.state, todos };
+
+    await this.persist(nextState);
+    this.state = nextState;
+
+    const deletedIds = previousTodos
+      .filter((todo) => doomed.has(todo.id))
+      .map((todo) => todo.id);
+    return { ok: true, deletedIds };
+  }
+
+  /** Returns the given id plus every descendant reachable through `parentId`. */
+  private collectDescendantIds(id: string): Set<string> {
+    const ids = new Set<string>([id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const todo of this.state.todos) {
+        if (todo.parentId !== null && ids.has(todo.parentId) && !ids.has(todo.id)) {
+          ids.add(todo.id);
+          grew = true;
+        }
+      }
+    }
+    return ids;
   }
 
   private nextTopLevelOrder(): number {
