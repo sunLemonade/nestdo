@@ -56,6 +56,7 @@ fn write_state_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![load_state, save_state])
         .run(tauri::generate_context!())
         .expect("error while running jw-todo");

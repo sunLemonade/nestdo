@@ -197,6 +197,20 @@ body {
   color: #a2550a;
 }
 
+/* 正在进行专注计时的待办的时间按钮。 */
+.todo-time-button--active {
+  border-color: #3b7cff;
+  background: #eef4ff;
+  color: #2f6be6;
+  box-shadow: 0 0 0 2px rgba(59, 124, 255, 0.18);
+}
+
+.todo-time-button--active:hover {
+  border-color: #2f6be6;
+  background: #e3edff;
+  color: #2f6be6;
+}
+
 .todo-edit-form {
   display: flex;
   flex: 1;
@@ -351,4 +365,309 @@ body {
 .composer-send:focus-visible {
   outline: 2px solid #1f4fbf;
   outline-offset: 2px;
+}
+
+/* 主列表顶部的进行中计时条。 */
+.focus-timer-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  width: 100%;
+  padding: 10px 18px;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  background: #1f2c4d;
+  color: #f5f7fb;
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.focus-timer-bar:hover {
+  background: #26365e;
+}
+
+.focus-timer-bar:focus-visible {
+  outline: 2px solid #8fb4ff;
+  outline-offset: -2px;
+}
+
+.focus-timer-bar-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #5b96ff;
+  box-shadow: 0 0 0 3px rgba(91, 150, 255, 0.25);
+}
+
+.focus-timer-bar--paused .focus-timer-bar-dot {
+  background: #f2c38b;
+  box-shadow: 0 0 0 3px rgba(242, 195, 139, 0.25);
+}
+
+.focus-timer-bar-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.focus-timer-bar-time {
+  flex: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.focus-timer-bar-hint {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  color: rgba(245, 247, 251, 0.72);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* 倒计时归零后的应用内提醒条。 */
+.focus-finished-notice {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 32px);
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #1f2c4d;
+  color: #f5f7fb;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
+  font-size: 13px;
+  transform: translateX(-50%);
+}
+
+.focus-finished-notice-button {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 7px;
+  background: transparent;
+  color: #f5f7fb;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.focus-finished-notice-button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.focus-finished-notice-button:focus-visible {
+  outline: 2px solid #8fb4ff;
+  outline-offset: 2px;
+}
+
+/* 专注界面：全屏覆盖层。 */
+.focus-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 28px 32px;
+  background: radial-gradient(circle at 50% 28%, #26385f 0%, #131b2f 72%);
+  color: #f5f7fb;
+}
+
+.focus-overlay-minimize {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(245, 247, 251, 0.86);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.focus-overlay-minimize:hover {
+  border-color: rgba(255, 255, 255, 0.42);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.focus-overlay-minimize:focus-visible {
+  outline: 2px solid #8fb4ff;
+  outline-offset: 2px;
+}
+
+.focus-overlay-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  max-width: 430px;
+  text-align: center;
+}
+
+.focus-overlay-mode {
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(245, 247, 251, 0.86);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+}
+
+.focus-overlay-mode--paused {
+  background: rgba(242, 195, 139, 0.2);
+  color: #ffd59e;
+}
+
+.focus-overlay-todo {
+  max-height: 5.8em;
+  margin: 0;
+  overflow-y: auto;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.focus-overlay-caption {
+  margin: 6px 0 -8px;
+  color: rgba(245, 247, 251, 0.62);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+
+.focus-overlay-time {
+  font-size: 64px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+}
+
+.focus-overlay-controls {
+  display: flex;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.focus-overlay-button {
+  min-width: 112px;
+  height: 44px;
+  padding: 0 18px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f5f7fb;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    transform 120ms ease;
+}
+
+.focus-overlay-button:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.focus-overlay-button:active {
+  transform: scale(0.97);
+}
+
+.focus-overlay-button:focus-visible {
+  outline: 2px solid #8fb4ff;
+  outline-offset: 2px;
+}
+
+.focus-overlay-button--primary {
+  border-color: #3b7cff;
+  background: #3b7cff;
+  color: #ffffff;
+}
+
+.focus-overlay-button--primary:hover {
+  border-color: #5b96ff;
+  background: #5b96ff;
+}
+
+.focus-overlay-button--danger:hover {
+  border-color: #e5484d;
+  background: rgba(229, 72, 77, 0.24);
+  color: #ffd7d9;
+}
+
+.focus-overlay-hint {
+  margin: 4px 0 0;
+  color: rgba(245, 247, 251, 0.55);
+  font-size: 12px;
+}
+
+/* 替换进行中专注计时前的确认框。 */
+.confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.46);
+}
+
+.confirm-dialog {
+  width: 100%;
+  max-width: 360px;
+  padding: 20px;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.28);
+}
+
+.confirm-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.confirm-dialog p {
+  margin: 0 0 18px;
+  color: #4b5563;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.confirm-actions .todo-action {
+  height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
 }

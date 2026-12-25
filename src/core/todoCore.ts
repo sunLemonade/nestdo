@@ -11,7 +11,8 @@ export type TodoErrorCode =
   | 'INVALID_FOCUS_MINUTES'
   | 'INVALID_STEP'
   | 'TODO_NOT_FOUND'
-  | 'ACTIVE_FOCUS_TIMER';
+  | 'ACTIVE_FOCUS_TIMER'
+  | 'NO_ACTIVE_FOCUS_TIMER';
 
 export type TodoResult =
   | { ok: true; todo: Todo }
@@ -33,6 +34,43 @@ export type DeleteTodoResult =
   | { ok: true; deletedIds: string[] }
   | { ok: false; error: TodoErrorCode };
 
+/** A derived view of the active 专注计时, computed from `now()` and the timer fields. */
+export interface FocusProgress {
+  timer: FocusTimer;
+  todo: Todo | null;
+  elapsedMs: number;
+  /** 倒计时剩余毫秒数（下限为 0）；正计时为 null。 */
+  remainingMs: number | null;
+  /** 倒计时已归零。 */
+  overdue: boolean;
+}
+
+export interface StartFocusOptions {
+  /** 已有其他进行中的专注计时时，是否先结束旧计时再开始新计时。 */
+  replace?: boolean;
+}
+
+export type StartFocusResult =
+  | { ok: true; timer: FocusTimer; alreadyActive: boolean }
+  | { ok: false; error: TodoErrorCode };
+
+export type FocusTimerResult =
+  | { ok: true; timer: FocusTimer }
+  | { ok: false; error: TodoErrorCode };
+
+export type EndFocusResult = { ok: true };
+
+export type CheckFocusTimerResult =
+  | { ok: true; status: 'idle' }
+  | { ok: true; status: 'running'; progress: FocusProgress }
+  | {
+      ok: true;
+      status: 'finished';
+      timer: FocusTimer;
+      todo: Todo | null;
+      elapsedMs: number;
+    };
+
 export const SCHEMA_VERSION = 1 as const;
 export const DEFAULT_FOCUS_MINUTES = 5;
 
@@ -48,6 +86,57 @@ export function focusModeFor(focusMinutes: FocusMinutes): FocusTimer['mode'] {
 /** 输入框与时间按钮上的专注时长文案。 */
 export function formatFocusMinutes(focusMinutes: FocusMinutes): string {
   return focusMinutes === 0 ? '正计时' : `${focusMinutes} 分钟`;
+}
+
+/** 专注计时数字的时钟格式：不足一小时为 `MM:SS`，达到一小时为 `H:MM:SS`。 */
+export function formatFocusClock(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const paddedSeconds = String(seconds).padStart(2, '0');
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${paddedSeconds}`;
+  }
+  return `${String(minutes).padStart(2, '0')}:${paddedSeconds}`;
+}
+
+/**
+ * 专注计时展示用时间文本：倒计时剩余向上取整到秒（开始即显示设定值），
+ * 正计时已用向下取整到秒。
+ */
+export function formatFocusTime(
+  progress: Pick<FocusProgress, 'remainingMs' | 'elapsedMs'>,
+): string {
+  if (progress.remainingMs !== null) {
+    return formatFocusClock(Math.ceil(progress.remainingMs / 1000) * 1000);
+  }
+  return formatFocusClock(progress.elapsedMs);
+}
+
+/** 基于 `now()` 与 FocusTimer 字段推导专注计时的已用与剩余时间。 */
+function computeFocusProgress(state: AppState, timer: FocusTimer, now: number): FocusProgress {
+  const effectiveNow = timer.pausedAt ?? now;
+  const elapsedMs = Math.max(0, effectiveNow - timer.startedAt - timer.pausedTotalMs);
+  const todo = state.todos.find((item) => item.id === timer.todoId) ?? null;
+  if (timer.mode === 'countdown') {
+    const targetMs = timer.targetMinutes * 60_000;
+    const rawRemainingMs = targetMs - elapsedMs;
+    return {
+      timer: { ...timer },
+      todo: todo === null ? null : { ...todo },
+      elapsedMs,
+      remainingMs: Math.max(0, rawRemainingMs),
+      overdue: rawRemainingMs <= 0,
+    };
+  }
+  return {
+    timer: { ...timer },
+    todo: todo === null ? null : { ...todo },
+    elapsedMs,
+    remainingMs: null,
+    overdue: false,
+  };
 }
 
 function clampFocusMinutes(value: number): FocusMinutes {
@@ -343,7 +432,11 @@ export class TodoCore {
       const doomed = this.collectDescendantIds(id);
       const previousTodos = this.state.todos;
       const todos = previousTodos.filter((todo) => !doomed.has(todo.id));
-      const nextState: AppState = { ...this.state, todos };
+      const focusTimer =
+        this.state.focusTimer !== null && doomed.has(this.state.focusTimer.todoId)
+          ? null
+          : this.state.focusTimer;
+      const nextState: AppState = { ...this.state, todos, focusTimer };
 
       await this.persist(nextState);
       this.state = nextState;
@@ -403,6 +496,138 @@ export class TodoCore {
       this.state = nextState;
 
       return { ok: true, todo: { ...updated } };
+    });
+  }
+
+  /** 当前专注计时进度；无进行中的专注计时时返回 null。时间由 now() 与计时字段推导。 */
+  getFocusProgress(now: number = this.ports.clock.now()): FocusProgress | null {
+    const timer = this.state.focusTimer;
+    return timer === null ? null : computeFocusProgress(this.state, timer, now);
+  }
+
+  /**
+   * 按待办的专注时长开始专注计时（0 为正计时，大于 0 为倒计时）。
+   * 点击正在计时的同一条待办不会重启计时；已有其他计时且未传 replace 时返回错误。
+   */
+  startFocus(todoId: string, options: StartFocusOptions = {}): Promise<StartFocusResult> {
+    return this.enqueue<StartFocusResult>(async () => {
+      const todo = this.state.todos.find((item) => item.id === todoId);
+      if (todo === undefined) {
+        return { ok: false, error: 'TODO_NOT_FOUND' };
+      }
+      const current = this.state.focusTimer;
+      if (current !== null && current.todoId === todoId) {
+        return { ok: true, timer: { ...current }, alreadyActive: true };
+      }
+      if (current !== null && options.replace !== true) {
+        return { ok: false, error: 'ACTIVE_FOCUS_TIMER' };
+      }
+
+      const timer: FocusTimer = {
+        todoId,
+        mode: focusModeFor(todo.focusMinutes),
+        targetMinutes: todo.focusMinutes,
+        startedAt: this.ports.clock.now(),
+        pausedAt: null,
+        pausedTotalMs: 0,
+      };
+      const nextState: AppState = { ...this.state, focusTimer: timer };
+
+      await this.persist(nextState);
+      this.state = nextState;
+
+      return { ok: true, timer: { ...timer }, alreadyActive: false };
+    });
+  }
+
+  /** 暂停当前专注计时，记录 pausedAt；已暂停时保持原状。 */
+  pauseFocus(now: number = this.ports.clock.now()): Promise<FocusTimerResult> {
+    return this.enqueue<FocusTimerResult>(async () => {
+      const timer = this.state.focusTimer;
+      if (timer === null) {
+        return { ok: false, error: 'NO_ACTIVE_FOCUS_TIMER' };
+      }
+      if (timer.pausedAt !== null) {
+        return { ok: true, timer: { ...timer } };
+      }
+
+      const updated: FocusTimer = { ...timer, pausedAt: now };
+      const nextState: AppState = { ...this.state, focusTimer: updated };
+
+      await this.persist(nextState);
+      this.state = nextState;
+
+      return { ok: true, timer: { ...updated } };
+    });
+  }
+
+  /** 继续暂停中的专注计时，把暂停时长累加到 pausedTotalMs 并清空 pausedAt。 */
+  resumeFocus(now: number = this.ports.clock.now()): Promise<FocusTimerResult> {
+    return this.enqueue<FocusTimerResult>(async () => {
+      const timer = this.state.focusTimer;
+      if (timer === null) {
+        return { ok: false, error: 'NO_ACTIVE_FOCUS_TIMER' };
+      }
+      if (timer.pausedAt === null) {
+        return { ok: true, timer: { ...timer } };
+      }
+
+      const pausedDeltaMs = Math.max(0, now - timer.pausedAt);
+      const updated: FocusTimer = {
+        ...timer,
+        pausedAt: null,
+        pausedTotalMs: timer.pausedTotalMs + pausedDeltaMs,
+      };
+      const nextState: AppState = { ...this.state, focusTimer: updated };
+
+      await this.persist(nextState);
+      this.state = nextState;
+
+      return { ok: true, timer: { ...updated } };
+    });
+  }
+
+  /** 手动结束专注计时并清除 focusTimer；不修改待办的完成状态。 */
+  endFocus(): Promise<EndFocusResult> {
+    return this.enqueue<EndFocusResult>(async () => {
+      if (this.state.focusTimer === null) {
+        return { ok: true };
+      }
+      const nextState: AppState = { ...this.state, focusTimer: null };
+
+      await this.persist(nextState);
+      this.state = nextState;
+
+      return { ok: true };
+    });
+  }
+
+  /**
+   * 检查当前专注计时：倒计时剩余 ≤ 0 时清除计时并返回 finished（提醒由壳层发出），
+   * 不修改任何待办的完成状态；正计时与暂停中的计时不会自动结束。
+   */
+  checkFocusTimer(now: number = this.ports.clock.now()): Promise<CheckFocusTimerResult> {
+    return this.enqueue<CheckFocusTimerResult>(async () => {
+      const timer = this.state.focusTimer;
+      if (timer === null) {
+        return { ok: true, status: 'idle' };
+      }
+      const progress = computeFocusProgress(this.state, timer, now);
+      if (!progress.overdue) {
+        return { ok: true, status: 'running', progress };
+      }
+
+      const nextState: AppState = { ...this.state, focusTimer: null };
+      await this.persist(nextState);
+      this.state = nextState;
+
+      return {
+        ok: true,
+        status: 'finished',
+        timer: progress.timer,
+        todo: progress.todo,
+        elapsedMs: progress.elapsedMs,
+      };
     });
   }
 
