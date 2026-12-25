@@ -11,7 +11,10 @@ export type TodoErrorCode =
   | 'INVALID_FOCUS_MINUTES'
   | 'INVALID_STEP'
   | 'TODO_NOT_FOUND'
-  | 'ACTIVE_FOCUS_TIMER';
+  | 'ACTIVE_FOCUS_TIMER'
+  | 'NO_PREVIOUS_SIBLING'
+  | 'MAX_LEVEL_REACHED'
+  | 'ALREADY_TOP_LEVEL';
 
 export type TodoResult =
   | { ok: true; todo: Todo }
@@ -29,12 +32,17 @@ export type ToggleCompleteResult = TodoResult;
 
 export type EditTodoResult = TodoResult;
 
+export type IndentResult = TodoResult;
+
+export type OutdentResult = TodoResult;
+
 export type DeleteTodoResult =
   | { ok: true; deletedIds: string[] }
   | { ok: false; error: TodoErrorCode };
 
 export const SCHEMA_VERSION = 1 as const;
 export const DEFAULT_FOCUS_MINUTES = 5;
+export const MAX_TODO_LEVEL = 7;
 
 const MIN_FOCUS_MINUTES = 0;
 const MAX_FOCUS_MINUTES = 120;
@@ -190,6 +198,73 @@ function compareSiblings(a: Todo, b: Todo): number {
   return a.id.localeCompare(b.id);
 }
 
+/** Orders 同级 待办 strictly by their manual order key, ignoring completion. */
+function compareByOrder(a: Todo, b: Todo): number {
+  if (a.order !== b.order) {
+    return a.order - b.order;
+  }
+  return a.id.localeCompare(b.id);
+}
+
+function buildTodoById(todos: readonly Todo[]): Map<string, Todo> {
+  return new Map(todos.map((todo) => [todo.id, todo]));
+}
+
+/** 层级 derives from the parent chain: 顶层待办 is 1, each parent adds one. */
+function deriveLevel(byId: ReadonlyMap<string, Todo>, id: string): number | null {
+  const start = byId.get(id);
+  if (start === undefined) {
+    return null;
+  }
+  let level = 1;
+  let current = start;
+  const visited = new Set<string>([current.id]);
+  while (current.parentId !== null) {
+    if (visited.has(current.parentId)) {
+      break;
+    }
+    const parent = byId.get(current.parentId);
+    if (parent === undefined) {
+      break;
+    }
+    visited.add(parent.id);
+    level += 1;
+    current = parent;
+  }
+  return level;
+}
+
+/** Number of parent-child edges from the 待办 down to its deepest 子待办. */
+function maxDescendantDepth(todos: readonly Todo[], id: string): number {
+  const childrenByParent = new Map<string, Todo[]>();
+  for (const todo of todos) {
+    if (todo.parentId === null) {
+      continue;
+    }
+    const children = childrenByParent.get(todo.parentId);
+    if (children) {
+      children.push(todo);
+    } else {
+      childrenByParent.set(todo.parentId, [todo]);
+    }
+  }
+
+  const visited = new Set<string>([id]);
+  let maxDepth = 0;
+  const walk = (currentId: string, depth: number) => {
+    for (const child of childrenByParent.get(currentId) ?? []) {
+      if (visited.has(child.id)) {
+        continue;
+      }
+      visited.add(child.id);
+      maxDepth = Math.max(maxDepth, depth + 1);
+      walk(child.id, depth + 1);
+    }
+  };
+  walk(id, 0);
+  return maxDepth;
+}
+
 let fallbackIdCounter = 0;
 
 function createId(): string {
@@ -252,6 +327,21 @@ export class TodoCore {
     visit(null);
 
     return ordered.map((todo) => ({ ...todo }));
+  }
+
+  /** 层级 of one 待办 derived from the parent chain; null when it does not exist. */
+  getLevel(id: string): number | null {
+    return deriveLevel(buildTodoById(this.state.todos), id);
+  }
+
+  /** 层级 of every 待办 keyed by id, derived from the parent chain. */
+  getLevels(): Record<string, number> {
+    const byId = buildTodoById(this.state.todos);
+    const levels: Record<string, number> = {};
+    for (const todo of this.state.todos) {
+      levels[todo.id] = deriveLevel(byId, todo.id) ?? 1;
+    }
+    return levels;
   }
 
   addTodo(text: string, focusMinutes?: FocusMinutes): Promise<AddTodoResult> {
@@ -331,6 +421,125 @@ export class TodoCore {
       this.state = nextState;
 
       return { ok: true, todo: { ...updated } };
+    });
+  }
+
+  /** Makes the 待办 a 子待办 of its immediately preceding 同级 sibling by order. */
+  indent(id: string): Promise<IndentResult> {
+    return this.enqueue<IndentResult>(async () => {
+      const existing = this.state.todos.find((todo) => todo.id === id);
+      if (existing === undefined) {
+        return { ok: false, error: 'TODO_NOT_FOUND' };
+      }
+
+      const siblings = this.state.todos
+        .filter((todo) => todo.parentId === existing.parentId)
+        .sort(compareByOrder);
+      const index = siblings.findIndex((todo) => todo.id === id);
+      if (index <= 0) {
+        return { ok: false, error: 'NO_PREVIOUS_SIBLING' };
+      }
+      const newParent = siblings[index - 1];
+      const byId = buildTodoById(this.state.todos);
+      const newLevel = (deriveLevel(byId, newParent.id) ?? 1) + 1;
+      const deepestLevel = newLevel + maxDescendantDepth(this.state.todos, id);
+      if (deepestLevel > MAX_TODO_LEVEL) {
+        return { ok: false, error: 'MAX_LEVEL_REACHED' };
+      }
+
+      let maxChildOrder = -1;
+      for (const todo of this.state.todos) {
+        if (todo.parentId === newParent.id && todo.order > maxChildOrder) {
+          maxChildOrder = todo.order;
+        }
+      }
+
+      const updated: Todo = {
+        ...existing,
+        parentId: newParent.id,
+        order: maxChildOrder + 1,
+      };
+      const nextState: AppState = {
+        ...this.state,
+        todos: this.state.todos.map((todo) => (todo.id === id ? updated : todo)),
+      };
+
+      await this.persist(nextState);
+      this.state = nextState;
+
+      return { ok: true, todo: { ...updated } };
+    });
+  }
+
+  /** Lifts a 子待办 to its former parent's 同级, right after that parent. */
+  outdent(id: string): Promise<OutdentResult> {
+    return this.enqueue<OutdentResult>(async () => {
+      const existing = this.state.todos.find((todo) => todo.id === id);
+      if (existing === undefined) {
+        return { ok: false, error: 'TODO_NOT_FOUND' };
+      }
+      if (existing.parentId === null) {
+        return { ok: false, error: 'ALREADY_TOP_LEVEL' };
+      }
+      const parent = this.state.todos.find((todo) => todo.id === existing.parentId);
+      if (parent === undefined || parent.id === existing.id) {
+        return { ok: false, error: 'ALREADY_TOP_LEVEL' };
+      }
+
+      const nextTodos = this.placeAfterSibling(parent, existing);
+      const nextState: AppState = { ...this.state, todos: nextTodos };
+
+      await this.persist(nextState);
+      this.state = nextState;
+
+      const updated = nextTodos.find((todo) => todo.id === id) ?? existing;
+      return { ok: true, todo: { ...updated } };
+    });
+  }
+
+  /**
+   * Gives `moving` the same parent as `parent` and an `order` immediately after it,
+   * between `parent` and its next 同级 sibling. Uses a fractional midpoint, falling
+   * back to renumbering that 同级 group when no numeric gap exists.
+   */
+  private placeAfterSibling(parent: Todo, moving: Todo): Todo[] {
+    const newParentId = parent.parentId;
+    const siblings = this.state.todos
+      .filter((todo) => todo.parentId === newParentId && todo.id !== moving.id)
+      .sort(compareByOrder);
+    const parentIndex = siblings.findIndex((todo) => todo.id === parent.id);
+
+    if (parentIndex === -1) {
+      return this.state.todos.map((todo) =>
+        todo.id === moving.id ? { ...moving, parentId: newParentId, order: parent.order + 1 } : todo,
+      );
+    }
+
+    const next = siblings[parentIndex + 1];
+    if (next === undefined || next.order > parent.order) {
+      const order =
+        next === undefined ? parent.order + 1 : parent.order + (next.order - parent.order) / 2;
+      if (order > parent.order && (next === undefined || order < next.order)) {
+        return this.state.todos.map((todo) =>
+          todo.id === moving.id ? { ...moving, parentId: newParentId, order } : todo,
+        );
+      }
+    }
+
+    const orderedIds = [
+      ...siblings.slice(0, parentIndex + 1).map((todo) => todo.id),
+      moving.id,
+      ...siblings.slice(parentIndex + 1).map((todo) => todo.id),
+    ];
+    const orderById = new Map(orderedIds.map((todoId, index) => [todoId, index]));
+    return this.state.todos.map((todo) => {
+      const order = orderById.get(todo.id);
+      if (order === undefined) {
+        return todo;
+      }
+      return todo.id === moving.id
+        ? { ...moving, parentId: newParentId, order }
+        : { ...todo, order };
     });
   }
 
