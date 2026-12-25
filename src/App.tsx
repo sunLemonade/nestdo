@@ -8,13 +8,20 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
+import { FocusOverlay } from './FocusOverlay';
+import { FocusTimerBar } from './FocusTimerBar';
 import {
   formatFocusMinutes,
   MAX_TODO_LEVEL,
+  type FocusProgress,
   type TodoCore,
   type TodoErrorCode,
 } from './core/todoCore';
 import type { FocusMinutes, Todo } from './core/types';
+import { announceFocusFinished, primeFocusAlerts } from './platform/focusAlerts';
+
+const FOCUS_TICK_INTERVAL_MS = 250;
+const FINISHED_NOTICE_DURATION_MS = 8000;
 
 interface AppProps {
   core: TodoCore;
@@ -141,24 +148,32 @@ function useWheelSteps<T extends HTMLElement>(
 
 interface TodoTimeButtonProps {
   todo: Todo;
+  active: boolean;
   onWheelSteps: (id: string, steps: number) => void;
+  onStartFocus: (id: string) => void;
 }
 
-function TodoTimeButton({ todo, onWheelSteps }: TodoTimeButtonProps) {
+function TodoTimeButton({ todo, active, onWheelSteps, onStartFocus }: TodoTimeButtonProps) {
   const handleSteps = useCallback(
     (steps: number) => onWheelSteps(todo.id, steps),
     [onWheelSteps, todo.id],
   );
   const buttonRef = useWheelSteps<HTMLButtonElement>(handleSteps);
   const label = formatFocusMinutes(todo.focusMinutes);
+  const title = active
+    ? '专注计时进行中，无法调整专注时长；点击进入专注界面'
+    : '点击开始专注计时；悬浮滚轮调整专注时长';
 
   return (
     <button
       ref={buttonRef}
       type="button"
-      className={`todo-time-button${todo.focusMinutes === 0 ? ' todo-time-button--countup' : ''}`}
-      title="悬浮滚轮调整专注时长"
-      aria-label={`时间按钮：${label}`}
+      className={`todo-time-button${todo.focusMinutes === 0 ? ' todo-time-button--countup' : ''}${
+        active ? ' todo-time-button--active' : ''
+      }`}
+      title={title}
+      aria-label={`时间按钮：${label}${active ? '，专注计时进行中' : ''}`}
+      onClick={() => onStartFocus(todo.id)}
     >
       <ClockIcon />
       <span>{label}</span>
@@ -178,6 +193,10 @@ export function App({ core }: AppProps) {
   const [editText, setEditText] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [progress, setProgress] = useState<FocusProgress | null>(() => core.getFocusProgress());
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
+  const [finishedNotice, setFinishedNotice] = useState<string | null>(null);
   const [hierarchyHint, setHierarchyHint] = useState<{ seq: number; message: string } | null>(null);
   const hintSeq = useRef(0);
   const editInputRef = useRef<HTMLInputElement>(null);
@@ -185,6 +204,7 @@ export function App({ core }: AppProps) {
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
   const refocusRowIdRef = useRef<string | null>(null);
   const levels = useMemo(() => core.getLevels(), [core, todos]);
+  const timerActive = progress !== null;
 
   const handleInputWheelSteps = useCallback(
     async (steps: number) => {
@@ -213,6 +233,92 @@ export function App({ core }: AppProps) {
     },
     [core],
   );
+
+  const handleStartFocus = async (id: string) => {
+    primeFocusAlerts();
+    try {
+      const result = await core.startFocus(id);
+      if (result.ok) {
+        setReplaceTargetId(null);
+        setProgress(core.getFocusProgress());
+        setOverlayOpen(true);
+        return;
+      }
+      if (result.error === 'ACTIVE_FOCUS_TIMER') {
+        setReplaceTargetId(id);
+        return;
+      }
+      if (result.error === 'TODO_NOT_FOUND') {
+        setTodos(core.getTodos());
+        setProgress(core.getFocusProgress());
+      }
+    } catch (error) {
+      console.error('开始专注计时失败', error);
+    }
+  };
+
+  const handleConfirmReplace = async () => {
+    if (replaceTargetId === null) {
+      return;
+    }
+    const targetId = replaceTargetId;
+    primeFocusAlerts();
+    try {
+      const result = await core.startFocus(targetId, { replace: true });
+      setReplaceTargetId(null);
+      if (result.ok) {
+        setProgress(core.getFocusProgress());
+        setOverlayOpen(true);
+      } else if (result.error === 'TODO_NOT_FOUND') {
+        setTodos(core.getTodos());
+        setProgress(core.getFocusProgress());
+      }
+    } catch (error) {
+      console.error('替换专注计时失败', error);
+    }
+  };
+
+  const handleCancelReplace = () => {
+    setReplaceTargetId(null);
+  };
+
+  const handlePauseFocus = async () => {
+    try {
+      const result = await core.pauseFocus();
+      if (result.ok) {
+        setProgress(core.getFocusProgress());
+      } else if (result.error === 'NO_ACTIVE_FOCUS_TIMER') {
+        setProgress(null);
+        setOverlayOpen(false);
+      }
+    } catch (error) {
+      console.error('暂停专注计时失败', error);
+    }
+  };
+
+  const handleResumeFocus = async () => {
+    try {
+      const result = await core.resumeFocus();
+      if (result.ok) {
+        setProgress(core.getFocusProgress());
+      } else if (result.error === 'NO_ACTIVE_FOCUS_TIMER') {
+        setProgress(null);
+        setOverlayOpen(false);
+      }
+    } catch (error) {
+      console.error('继续专注计时失败', error);
+    }
+  };
+
+  const handleEndFocus = async () => {
+    try {
+      await core.endFocus();
+    } catch (error) {
+      console.error('结束专注计时失败', error);
+    }
+    setProgress(core.getFocusProgress());
+    setOverlayOpen(false);
+  };
 
   const inputRef = useWheelSteps<HTMLInputElement>(handleInputWheelSteps);
 
@@ -244,6 +350,87 @@ export function App({ core }: AppProps) {
     refocusRowIdRef.current = null;
     rowRefs.current.get(id)?.focus();
   }, [todos]);
+
+  // Ticks only while a 专注计时 is active; time math always comes from TodoCore's check.
+  useEffect(() => {
+    if (!timerActive) {
+      return;
+    }
+    let cancelled = false;
+    let timeoutId: number | undefined;
+    const poll = async () => {
+      try {
+        const result = await core.checkFocusTimer();
+        if (cancelled) {
+          return;
+        }
+        if (result.status === 'finished') {
+          const todoText = result.todo?.text ?? '';
+          setProgress(null);
+          setOverlayOpen(false);
+          setFinishedNotice(todoText);
+          announceFocusFinished(todoText);
+        } else if (result.status === 'running') {
+          setProgress(result.progress);
+        } else {
+          setProgress(null);
+          setOverlayOpen(false);
+        }
+      } catch (error) {
+        console.error('检查专注计时失败', error);
+      }
+      if (!cancelled) {
+        timeoutId = window.setTimeout(() => {
+          void poll();
+        }, FOCUS_TICK_INTERVAL_MS);
+      }
+    };
+    timeoutId = window.setTimeout(() => {
+      void poll();
+    }, FOCUS_TICK_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      if (timeoutId !== undefined) {
+        window.clearTimeout(timeoutId);
+      }
+    };
+  }, [timerActive, core]);
+
+  useEffect(() => {
+    if (finishedNotice === null) {
+      return;
+    }
+    const timeoutId = window.setTimeout(() => {
+      setFinishedNotice(null);
+    }, FINISHED_NOTICE_DURATION_MS);
+    return () => window.clearTimeout(timeoutId);
+  }, [finishedNotice]);
+
+  useEffect(() => {
+    if (!overlayOpen) {
+      return;
+    }
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOverlayOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [overlayOpen]);
+
+  useEffect(() => {
+    if (replaceTargetId === null) {
+      return;
+    }
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setReplaceTargetId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [replaceTargetId]);
 
   const showHierarchyHint = useCallback((message: string) => {
     hintSeq.current += 1;
@@ -373,6 +560,7 @@ export function App({ core }: AppProps) {
       const result = await core.editTodo(todoId, editText);
       if (result.ok) {
         setTodos(core.getTodos());
+        setProgress(core.getFocusProgress());
         cancelEditing();
         return;
       }
@@ -411,6 +599,11 @@ export function App({ core }: AppProps) {
       if (result.ok) {
         const remaining = core.getTodos();
         setTodos(remaining);
+        const nextProgress = core.getFocusProgress();
+        setProgress(nextProgress);
+        if (nextProgress === null) {
+          setOverlayOpen(false);
+        }
         if (editingId !== null && !remaining.some((todo) => todo.id === editingId)) {
           cancelEditing();
         }
@@ -420,8 +613,33 @@ export function App({ core }: AppProps) {
     }
   };
 
+  const replaceTarget =
+    replaceTargetId === null
+      ? null
+      : (todos.find((todo) => todo.id === replaceTargetId) ?? null);
+  const timedTodoText = progress?.todo?.text ?? null;
+
   return (
     <div className="app">
+      {progress !== null && !overlayOpen && (
+        <FocusTimerBar progress={progress} onOpen={() => setOverlayOpen(true)} />
+      )}
+      {finishedNotice !== null && (
+        <div className="focus-finished-notice" role="status">
+          <span>
+            {finishedNotice.length > 0
+              ? `专注时间到：「${finishedNotice}」`
+              : '专注时间到'}
+          </span>
+          <button
+            className="focus-finished-notice-button"
+            type="button"
+            onClick={() => setFinishedNotice(null)}
+          >
+            知道了
+          </button>
+        </div>
+      )}
       <div className="todo-area" ref={listRef}>
         <ul className="todo-list" aria-label="待办列表">
           {todos.map((todo) => {
@@ -564,7 +782,14 @@ export function App({ core }: AppProps) {
                       >
                         <IndentIcon />
                       </button>
-                      <TodoTimeButton todo={todo} onWheelSteps={handleTodoWheelSteps} />
+                      <TodoTimeButton
+                        todo={todo}
+                        active={progress?.timer.todoId === todo.id}
+                        onWheelSteps={handleTodoWheelSteps}
+                        onStartFocus={(id) => {
+                          void handleStartFocus(id);
+                        }}
+                      />
                       <button
                         className="todo-action"
                         type="button"
@@ -625,6 +850,67 @@ export function App({ core }: AppProps) {
           <EnterIcon />
         </button>
       </form>
+      {replaceTargetId !== null && (
+        <div
+          className="confirm-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              handleCancelReplace();
+            }
+          }}
+        >
+          <div
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="replace-focus-title"
+            aria-describedby="replace-focus-desc"
+          >
+            <h2 id="replace-focus-title">已有进行中的专注计时</h2>
+            <p id="replace-focus-desc">
+              {`当前正在专注${
+                timedTodoText !== null ? `「${timedTodoText}」` : '其他待办'
+              }。是否结束当前计时并开始${
+                replaceTarget !== null ? `「${replaceTarget.text}」` : '新的专注'
+              }？`}
+            </p>
+            <div className="confirm-actions">
+              <button
+                className="todo-action"
+                type="button"
+                onClick={handleCancelReplace}
+                autoFocus
+              >
+                取消
+              </button>
+              <button
+                className="todo-action todo-action--primary"
+                type="button"
+                onClick={() => {
+                  void handleConfirmReplace();
+                }}
+              >
+                结束并开始
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {overlayOpen && progress !== null && (
+        <FocusOverlay
+          progress={progress}
+          onPause={() => {
+            void handlePauseFocus();
+          }}
+          onResume={() => {
+            void handleResumeFocus();
+          }}
+          onEnd={() => {
+            void handleEndFocus();
+          }}
+          onMinimize={() => setOverlayOpen(false)}
+        />
+      )}
     </div>
   );
 }
