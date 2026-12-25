@@ -29,7 +29,7 @@ export function App({ core }: AppProps) {
   const [todos, setTodos] = useState<Todo[]>(() => core.getTodos());
   const [text, setText] = useState('');
   const [enteringId, setEnteringId] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -42,10 +42,10 @@ export function App({ core }: AppProps) {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting) {
+    if (busy) {
       return;
     }
-    setSubmitting(true);
+    setBusy(true);
     try {
       const { inputFocusMinutes } = core.getState();
       const result = await core.addTodo(text, inputFocusMinutes);
@@ -58,7 +58,24 @@ export function App({ core }: AppProps) {
     } catch (error) {
       console.error('保存待办失败', error);
     } finally {
-      setSubmitting(false);
+      setBusy(false);
+    }
+  };
+
+  const handleToggleComplete = async (id: string) => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await core.toggleComplete(id);
+      if (result.ok) {
+        setTodos(core.getTodos());
+      }
+    } catch (error) {
+      console.error('更新待办完成状态失败', error);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -83,7 +100,23 @@ export function App({ core }: AppProps) {
                 }
               }}
             >
-              <span className="todo-text">{todo.text}</span>
+              <div className="todo-row">
+                <input
+                  className="todo-checkbox"
+                  type="checkbox"
+                  checked={todo.completed}
+                  onChange={() => {
+                    void handleToggleComplete(todo.id);
+                  }}
+                  disabled={busy}
+                  aria-label={todo.completed ? `取消完成「${todo.text}」` : `完成「${todo.text}」`}
+                />
+                <span
+                  className={`todo-text${todo.completed ? ' todo-text--completed' : ''}`}
+                >
+                  {todo.text}
+                </span>
+              </div>
             </li>
           ))}
         </ul>
@@ -105,7 +138,7 @@ export function App({ core }: AppProps) {
           type="submit"
           aria-label="发送"
           title="发送"
-          disabled={submitting}
+          disabled={busy}
         >
           <EnterIcon />
         </button>
