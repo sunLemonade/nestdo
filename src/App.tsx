@@ -196,9 +196,13 @@ export function App({ core }: AppProps) {
   const [progress, setProgress] = useState<FocusProgress | null>(() => core.getFocusProgress());
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
-  const [finishedNotice, setFinishedNotice] = useState<string | null>(null);
+  const [startupFinished] = useState(() => core.getStartupFocusFinished());
+  const [finishedNotice, setFinishedNotice] = useState<string | null>(() =>
+    startupFinished === null ? null : (startupFinished.todo?.text ?? ''),
+  );
   const [hierarchyHint, setHierarchyHint] = useState<{ seq: number; message: string } | null>(null);
   const hintSeq = useRef(0);
+  const startupAlertSentRef = useRef(false);
   const editInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
@@ -320,6 +324,14 @@ export function App({ core }: AppProps) {
     setOverlayOpen(false);
   };
 
+  /** 倒计时到点（运行中归零或启动恢复发现关闭期间到点）：显示提示并发出提醒。 */
+  const showFocusFinished = useCallback((todoText: string) => {
+    setProgress(null);
+    setOverlayOpen(false);
+    setFinishedNotice(todoText);
+    announceFocusFinished(todoText);
+  }, []);
+
   const inputRef = useWheelSteps<HTMLInputElement>(handleInputWheelSteps);
 
   useEffect(() => {
@@ -365,11 +377,7 @@ export function App({ core }: AppProps) {
           return;
         }
         if (result.status === 'finished') {
-          const todoText = result.todo?.text ?? '';
-          setProgress(null);
-          setOverlayOpen(false);
-          setFinishedNotice(todoText);
-          announceFocusFinished(todoText);
+          showFocusFinished(result.todo?.text ?? '');
         } else if (result.status === 'running') {
           setProgress(result.progress);
         } else {
@@ -394,7 +402,20 @@ export function App({ core }: AppProps) {
         window.clearTimeout(timeoutId);
       }
     };
-  }, [timerActive, core]);
+  }, [timerActive, core, showFocusFinished]);
+
+  // A 倒计时 that elapsed while the app was closed has already been cleared by
+  // TodoCore.load; announce the due reminder once after startup.
+  useEffect(() => {
+    if (startupAlertSentRef.current) {
+      return;
+    }
+    startupAlertSentRef.current = true;
+    if (startupFinished === null) {
+      return;
+    }
+    showFocusFinished(startupFinished.todo?.text ?? '');
+  }, [showFocusFinished, startupFinished]);
 
   useEffect(() => {
     if (finishedNotice === null) {

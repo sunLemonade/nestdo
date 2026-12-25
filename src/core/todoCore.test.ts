@@ -24,6 +24,9 @@ class FakeClock implements Clock {
 class MemoryStorage implements Storage {
   private contents: string | null = null;
   saveCount = 0;
+  corruptBackups: string[] = [];
+  failBackup = false;
+  failSave = false;
 
   constructor(initial: string | null = null) {
     this.contents = initial;
@@ -34,8 +37,19 @@ class MemoryStorage implements Storage {
   }
 
   async save(json: string): Promise<void> {
+    if (this.failSave) {
+      throw new Error('save failed');
+    }
     this.contents = json;
     this.saveCount += 1;
+  }
+
+  async backupCorrupt(raw: string): Promise<void> {
+    if (this.failBackup) {
+      throw new Error('backup failed');
+    }
+    this.corruptBackups.push(raw);
+    this.contents = null;
   }
 
   snapshot(): string | null {
@@ -80,12 +94,12 @@ function todoFixture(
   };
 }
 
-function savedState(todos: unknown[]): string {
+function savedState(todos: unknown[], focusTimer: unknown = null): string {
   return JSON.stringify({
     schemaVersion: 1,
     todos,
     inputFocusMinutes: 5,
-    focusTimer: null,
+    focusTimer,
   });
 }
 
@@ -2020,5 +2034,416 @@ describe('层级', () => {
     expect(restarted.getLevel(a.id)).toBe(1);
     expect(restarted.getTodos().find((todo) => todo.id === a.id)?.parentId).toBeNull();
     expect(texts(restarted)).toEqual(['P', 'B', 'A', 'C', 'Q']);
+  });
+});
+
+describe('持久化与恢复', () => {
+  const emptyState = {
+    schemaVersion: 1,
+    todos: [],
+    inputFocusMinutes: 5,
+    focusTimer: null,
+  };
+
+  describe('缺失与损坏的数据文件', () => {
+    it('starts with an empty state and writes no backup when the data file is missing', async () => {
+      const storage = new MemoryStorage(null);
+
+      const core = await makeCore(storage);
+
+      expect(core.getState()).toEqual(emptyState);
+      expect(storage.corruptBackups).toEqual([]);
+      expect(storage.saveCount).toBe(0);
+    });
+
+    it('backs up an unparseable or invalid data file as .corrupt and starts with an empty state', async () => {
+      const invalidRecords = [
+        'not json',
+        '',
+        JSON.stringify({ schemaVersion: 2, todos: [], inputFocusMinutes: 5, focusTimer: null }),
+        JSON.stringify({ schemaVersion: 1, todos: [], inputFocusMinutes: 7, focusTimer: null }),
+        savedState([savedTodo({ id: 'a', text: 'x', order: 0, focusMinutes: 7 })]),
+        savedState([savedTodo({ id: 'a', text: 'x', order: 0 })], {
+          todoId: 'a',
+          mode: 'countup',
+          targetMinutes: 5,
+          startedAt: 1_000,
+          pausedAt: null,
+          pausedTotalMs: 0,
+        }),
+        savedState([savedTodo({ id: 'a', text: 'x', order: 0 })], {
+          todoId: 'a',
+          mode: 'countdown',
+          targetMinutes: 5,
+          startedAt: 1_000,
+          pausedAt: null,
+          pausedTotalMs: -1,
+        }),
+      ];
+
+      for (const raw of invalidRecords) {
+        const storage = new MemoryStorage(raw);
+
+        const core = await makeCore(storage);
+
+        expect(core.getState()).toEqual(emptyState);
+        expect(storage.corruptBackups).toEqual([raw]);
+        expect(storage.snapshot()).toBeNull();
+        expect(storage.saveCount).toBe(0);
+      }
+    });
+
+    it('starts with an empty state even when backing up a corrupt data file fails', async () => {
+      const storage = new MemoryStorage('{broken');
+      storage.failBackup = true;
+
+      const core = await makeCore(storage);
+
+      expect(core.getState()).toEqual(emptyState);
+      expect(storage.corruptBackups).toEqual([]);
+    });
+
+    it('keeps the .corrupt backup intact while new data is written to the main file', async () => {
+      const raw = 'not json';
+      const storage = new MemoryStorage(raw);
+      const core = await makeCore(storage);
+
+      await core.addTodo('重新开始', 5);
+
+      expect(storage.corruptBackups).toEqual([raw]);
+      expect(JSON.parse(storage.snapshot() as string).todos[0].text).toBe('重新开始');
+    });
+  });
+
+  describe('启动恢复', () => {
+    it('treats a running 倒计时 that elapsed while closed as finished, clears and persists it, and reports a due reminder without touching 待办 completion', async () => {
+      const timedTodo = savedTodo({ id: 'todo-1', text: '写周报', order: 0, focusMinutes: 5 });
+      const doneTodo = savedTodo({
+        id: 'todo-2',
+        text: '已完成的事',
+        order: 1,
+        completed: true,
+        completedAt: 5_000,
+      });
+      const timer: FocusTimer = {
+        todoId: 'todo-1',
+        mode: 'countdown',
+        targetMinutes: 5,
+        startedAt: 1_000,
+        pausedAt: null,
+        pausedTotalMs: 0,
+      };
+      const storage = new MemoryStorage(savedState([timedTodo, doneTodo], timer));
+      const clock = new FakeClock(421_000);
+
+      const core = await makeCore(storage, clock);
+
+      expect(core.getState()).toEqual({
+        schemaVersion: 1,
+        todos: [timedTodo, doneTodo],
+        inputFocusMinutes: 5,
+        focusTimer: null,
+      });
+      expect(core.getFocusProgress()).toBeNull();
+      expect(storage.saveCount).toBe(1);
+      expect(JSON.parse(storage.snapshot() as string)).toEqual(core.getState());
+      expect(core.getStartupFocusFinished()).toEqual({
+        timer,
+        todo: timedTodo,
+        elapsedMs: 420_000,
+      });
+      expect(await core.checkFocusTimer()).toEqual({ ok: true, status: 'idle' });
+
+      const restartedStorage = new MemoryStorage(storage.snapshot());
+      const restarted = await makeCore(restartedStorage, new FakeClock(600_000));
+      expect(restarted.getState().focusTimer).toBeNull();
+      expect(restarted.getStartupFocusFinished()).toBeNull();
+      expect(restarted.getTodos()).toEqual([doneTodo, timedTodo]);
+    });
+
+    it('still clears an overdue 倒计时 and reports the reminder when persisting the cleared timer fails', async () => {
+      const todo = savedTodo({ id: 'todo-1', text: '写周报', order: 0, focusMinutes: 5 });
+      const timer: FocusTimer = {
+        todoId: 'todo-1',
+        mode: 'countdown',
+        targetMinutes: 5,
+        startedAt: 1_000,
+        pausedAt: null,
+        pausedTotalMs: 0,
+      };
+      const storage = new MemoryStorage(savedState([todo], timer));
+      storage.failSave = true;
+
+      const core = await makeCore(storage, new FakeClock(421_000));
+
+      expect(core.getState().focusTimer).toBeNull();
+      expect(core.getStartupFocusFinished()).toEqual({
+        timer,
+        todo,
+        elapsedMs: 420_000,
+      });
+    });
+
+    it('treats a 倒计时 as finished at startup when the elapsed time equals its target exactly', async () => {
+      const todo = savedTodo({ id: 'todo-1', text: '写周报', order: 0, focusMinutes: 5 });
+      const timer: FocusTimer = {
+        todoId: 'todo-1',
+        mode: 'countdown',
+        targetMinutes: 5,
+        startedAt: 1_000,
+        pausedAt: null,
+        pausedTotalMs: 60_000,
+      };
+      const storage = new MemoryStorage(savedState([todo], timer));
+
+      const core = await makeCore(storage, new FakeClock(361_000));
+
+      expect(core.getState().focusTimer).toBeNull();
+      expect(core.getStartupFocusFinished()).toEqual({ timer, todo, elapsedMs: 300_000 });
+      expect(core.getTodos()[0]).toMatchObject({ completed: false, completedAt: null });
+    });
+
+    it('continues a running 倒计时 that has not reached zero from its original startedAt', async () => {
+      const todo = savedTodo({ id: 'todo-1', text: '写周报', order: 0, focusMinutes: 5 });
+      const timer: FocusTimer = {
+        todoId: 'todo-1',
+        mode: 'countdown',
+        targetMinutes: 5,
+        startedAt: 1_000,
+        pausedAt: null,
+        pausedTotalMs: 60_000,
+      };
+      const storage = new MemoryStorage(savedState([todo], timer));
+      const clock = new FakeClock(360_999);
+
+      const core = await makeCore(storage, clock);
+
+      expect(core.getState().focusTimer).toEqual(timer);
+      expect(core.getStartupFocusFinished()).toBeNull();
+      expect(storage.saveCount).toBe(0);
+      expect(core.getFocusProgress()).toMatchObject({
+        timer,
+        todo,
+        elapsedMs: 299_999,
+        remainingMs: 1,
+        overdue: false,
+      });
+
+      clock.advance(1);
+      expect(await core.checkFocusTimer()).toMatchObject({
+        ok: true,
+        status: 'finished',
+        elapsedMs: 300_000,
+        todo,
+      });
+      expect(core.getState().focusTimer).toBeNull();
+    });
+
+    it('restores a paused 倒计时 as paused with pausedAt kept, even after its target time passed while closed', async () => {
+      const todo = savedTodo({ id: 'todo-1', text: '写周报', order: 0, focusMinutes: 5 });
+      const timer: FocusTimer = {
+        todoId: 'todo-1',
+        mode: 'countdown',
+        targetMinutes: 5,
+        startedAt: 10_000,
+        pausedAt: 50_000,
+        pausedTotalMs: 0,
+      };
+      const storage = new MemoryStorage(savedState([todo], timer));
+      const clock = new FakeClock(1_000_000);
+
+      const core = await makeCore(storage, clock);
+
+      expect(core.getState().focusTimer).toEqual(timer);
+      expect(core.getStartupFocusFinished()).toBeNull();
+      expect(storage.saveCount).toBe(0);
+      expect(core.getFocusProgress()).toMatchObject({
+        timer,
+        todo,
+        elapsedMs: 40_000,
+        remainingMs: 260_000,
+        overdue: false,
+      });
+    });
+
+    it('restores a paused 正计时 as paused with pausedAt kept', async () => {
+      const todo = savedTodo({ id: 'todo-1', text: '自由专注', order: 0, focusMinutes: 0 });
+      const timer: FocusTimer = {
+        todoId: 'todo-1',
+        mode: 'countup',
+        targetMinutes: 0,
+        startedAt: 1_000,
+        pausedAt: 5_000,
+        pausedTotalMs: 0,
+      };
+      const storage = new MemoryStorage(savedState([todo], timer));
+
+      const core = await makeCore(storage, new FakeClock(100_000));
+
+      expect(core.getState().focusTimer).toEqual(timer);
+      expect(core.getStartupFocusFinished()).toBeNull();
+      expect(core.getFocusProgress()).toMatchObject({
+        timer,
+        todo,
+        elapsedMs: 4_000,
+        remainingMs: null,
+        overdue: false,
+      });
+    });
+
+    it('continues a running 正计时 from its original startedAt after restart and never auto-finishes it', async () => {
+      const todo = savedTodo({ id: 'todo-1', text: '自由专注', order: 0, focusMinutes: 0 });
+      const timer: FocusTimer = {
+        todoId: 'todo-1',
+        mode: 'countup',
+        targetMinutes: 0,
+        startedAt: 1_000,
+        pausedAt: null,
+        pausedTotalMs: 0,
+      };
+      const storage = new MemoryStorage(savedState([todo], timer));
+      const clock = new FakeClock(3_601_000);
+
+      const core = await makeCore(storage, clock);
+
+      expect(core.getState().focusTimer).toEqual(timer);
+      expect(core.getStartupFocusFinished()).toBeNull();
+      expect(storage.saveCount).toBe(0);
+      expect(core.getFocusProgress()).toMatchObject({
+        timer,
+        todo,
+        elapsedMs: 3_600_000,
+        remainingMs: null,
+        overdue: false,
+      });
+      expect(await core.checkFocusTimer()).toMatchObject({
+        ok: true,
+        status: 'running',
+        progress: { elapsedMs: 3_600_000, remainingMs: null },
+      });
+      expect(core.getState().focusTimer).toEqual(timer);
+    });
+  });
+
+  describe('计时操作立即持久化', () => {
+    it('persists start, pause, resume and end immediately so every step survives a restart', async () => {
+      const clock = new FakeClock(10_000);
+      const storage = new MemoryStorage();
+      const core = await makeCore(storage, clock);
+      const added = await core.addTodo('写周报', 5);
+      if (!added.ok) {
+        throw new Error('添加待办失败');
+      }
+      const id = added.todo.id;
+
+      const savesBeforeStart = storage.saveCount;
+      const started = await core.startFocus(id);
+      expect(started.ok).toBe(true);
+      expect(storage.saveCount).toBe(savesBeforeStart + 1);
+      const afterStart = JSON.parse(storage.snapshot() as string);
+      expect(afterStart.focusTimer).toEqual({
+        todoId: id,
+        mode: 'countdown',
+        targetMinutes: 5,
+        startedAt: 10_000,
+        pausedAt: null,
+        pausedTotalMs: 0,
+      });
+      expect(core.getState()).toEqual(afterStart);
+
+      clock.advance(40_000);
+      const savesBeforePause = storage.saveCount;
+      const paused = await core.pauseFocus();
+      expect(paused.ok).toBe(true);
+      expect(storage.saveCount).toBe(savesBeforePause + 1);
+      const afterPause = JSON.parse(storage.snapshot() as string);
+      expect(afterPause.focusTimer).toEqual({
+        todoId: id,
+        mode: 'countdown',
+        targetMinutes: 5,
+        startedAt: 10_000,
+        pausedAt: 50_000,
+        pausedTotalMs: 0,
+      });
+      expect(core.getState()).toEqual(afterPause);
+
+      clock.advance(100_000);
+      const pausedStorage = new MemoryStorage(storage.snapshot());
+      const pausedRestart = await makeCore(pausedStorage, clock);
+      expect(pausedRestart.getState()).toEqual(afterPause);
+      expect(pausedRestart.getFocusProgress()).toMatchObject({
+        elapsedMs: 40_000,
+        remainingMs: 260_000,
+      });
+
+      const savesBeforeResume = pausedStorage.saveCount;
+      const resumed = await pausedRestart.resumeFocus();
+      expect(resumed.ok).toBe(true);
+      expect(pausedStorage.saveCount).toBe(savesBeforeResume + 1);
+      const afterResume = JSON.parse(pausedStorage.snapshot() as string);
+      expect(afterResume.focusTimer).toEqual({
+        todoId: id,
+        mode: 'countdown',
+        targetMinutes: 5,
+        startedAt: 10_000,
+        pausedAt: null,
+        pausedTotalMs: 100_000,
+      });
+      expect(pausedRestart.getState()).toEqual(afterResume);
+
+      clock.advance(40_000);
+      const runningStorage = new MemoryStorage(pausedStorage.snapshot());
+      const runningRestart = await makeCore(runningStorage, clock);
+      expect(runningRestart.getState()).toEqual(afterResume);
+      expect(runningRestart.getFocusProgress()).toMatchObject({
+        elapsedMs: 80_000,
+        remainingMs: 220_000,
+      });
+
+      const savesBeforeEnd = runningStorage.saveCount;
+      expect(await runningRestart.endFocus()).toEqual({ ok: true });
+      expect(runningStorage.saveCount).toBe(savesBeforeEnd + 1);
+      const afterEnd = JSON.parse(runningStorage.snapshot() as string);
+      expect(afterEnd.focusTimer).toBeNull();
+      expect(runningRestart.getState()).toEqual(afterEnd);
+
+      const endedRestart = await makeCore(new MemoryStorage(runningStorage.snapshot()), clock);
+      expect(endedRestart.getState()).toEqual(afterEnd);
+      expect(endedRestart.getFocusProgress()).toBeNull();
+      expect(endedRestart.getStartupFocusFinished()).toBeNull();
+    });
+
+    it('round-trips the full AppState including inputFocusMinutes and a paused focusTimer', async () => {
+      const clock = new FakeClock(20_000);
+      const storage = new MemoryStorage();
+      const core = await makeCore(storage, clock);
+      await core.adjustInputFocusMinutes(2);
+      const added = await core.addTodo('写周报', 25);
+      if (!added.ok) {
+        throw new Error('添加待办失败');
+      }
+      await core.startFocus(added.todo.id);
+      clock.advance(30_000);
+      await core.pauseFocus();
+      const stateBeforeRestart = core.getState();
+
+      const restarted = await makeCore(new MemoryStorage(storage.snapshot()), clock);
+
+      expect(restarted.getState()).toEqual(stateBeforeRestart);
+      expect(restarted.getState()).toEqual({
+        schemaVersion: 1,
+        todos: [added.todo],
+        inputFocusMinutes: 15,
+        focusTimer: {
+          todoId: added.todo.id,
+          mode: 'countdown',
+          targetMinutes: 25,
+          startedAt: 20_000,
+          pausedAt: 50_000,
+          pausedTotalMs: 0,
+        },
+      });
+      expect(restarted.getStartupFocusFinished()).toBeNull();
+    });
   });
 });

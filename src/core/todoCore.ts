@@ -67,16 +67,17 @@ export type FocusTimerResult =
 
 export type EndFocusResult = { ok: true };
 
+/** 倒计时到点事件：清除计时后交给壳层发出提醒，不修改任何待办的完成状态。 */
+export interface FocusFinishedEvent {
+  timer: FocusTimer;
+  todo: Todo | null;
+  elapsedMs: number;
+}
+
 export type CheckFocusTimerResult =
   | { ok: true; status: 'idle' }
   | { ok: true; status: 'running'; progress: FocusProgress }
-  | {
-      ok: true;
-      status: 'finished';
-      timer: FocusTimer;
-      todo: Todo | null;
-      elapsedMs: number;
-    };
+  | ({ ok: true; status: 'finished' } & FocusFinishedEvent);
 
 export const SCHEMA_VERSION = 1 as const;
 export const DEFAULT_FOCUS_MINUTES = 5;
@@ -214,8 +215,10 @@ function isFocusTimer(value: unknown): value is FocusTimer {
   const { todoId, mode, targetMinutes, startedAt, pausedAt, pausedTotalMs } = value;
   return (
     typeof todoId === 'string' &&
+    todoId.length > 0 &&
     (mode === 'countdown' || mode === 'countup') &&
     isValidFocusMinutes(targetMinutes) &&
+    mode === focusModeFor(targetMinutes) &&
     isFiniteNumber(startedAt) &&
     (pausedAt === null || isFiniteNumber(pausedAt)) &&
     isFiniteNumber(pausedTotalMs) &&
@@ -371,14 +374,62 @@ export class TodoCore {
   private constructor(
     private readonly ports: TodoCorePorts,
     state: AppState,
+    private readonly startupFocusFinished: FocusFinishedEvent | null = null,
   ) {
     this.state = state;
   }
 
   static async load(ports: TodoCorePorts): Promise<TodoCore> {
     const raw = await ports.storage.load();
-    const restored = raw === null ? null : parseState(raw);
-    return new TodoCore(ports, restored ?? createInitialState());
+    if (raw === null) {
+      return new TodoCore(ports, createInitialState());
+    }
+    const restored = parseState(raw);
+    if (restored === null) {
+      try {
+        await ports.storage.backupCorrupt(raw);
+      } catch {
+        // 备份失败也不能阻止应用以空状态启动。
+      }
+      return new TodoCore(ports, createInitialState());
+    }
+
+    const timer = restored.focusTimer;
+    if (timer !== null && timer.pausedAt === null) {
+      const progress = computeFocusProgress(restored, timer, ports.clock.now());
+      if (progress.overdue) {
+        // 关闭期间到点的倒计时视为已结束：清除并持久化计时，启动后提醒，但不改动待办。
+        const nextState: AppState = { ...restored, focusTimer: null };
+        try {
+          await ports.storage.save(JSON.stringify(nextState));
+        } catch {
+          // 保存失败也不能阻止应用以已结束状态启动；下一次状态变更会再次保存。
+        }
+        const finished: FocusFinishedEvent = {
+          timer: progress.timer,
+          todo: progress.todo,
+          elapsedMs: progress.elapsedMs,
+        };
+        return new TodoCore(ports, nextState, finished);
+      }
+    }
+    return new TodoCore(ports, restored);
+  }
+
+  /**
+   * 启动恢复时因关闭期间到点而被清除的倒计时，供壳层在启动后发出到点提醒；
+   * 没有这类到点提醒时返回 null。
+   */
+  getStartupFocusFinished(): FocusFinishedEvent | null {
+    const finished = this.startupFocusFinished;
+    if (finished === null) {
+      return null;
+    }
+    return {
+      timer: { ...finished.timer },
+      todo: finished.todo === null ? null : { ...finished.todo },
+      elapsedMs: finished.elapsedMs,
+    };
   }
 
   getState(): AppState {
