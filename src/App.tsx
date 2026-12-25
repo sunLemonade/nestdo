@@ -111,7 +111,12 @@ export function App({ core }: AppProps) {
   );
   const [text, setText] = useState('');
   const [enteringId, setEnteringId] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editText, setEditText] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const editInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const handleInputWheelSteps = useCallback(
@@ -153,10 +158,10 @@ export function App({ core }: AppProps) {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting) {
+    if (busy) {
       return;
     }
-    setSubmitting(true);
+    setBusy(true);
     try {
       const result = await core.addTodo(text);
       if (result.ok) {
@@ -168,7 +173,24 @@ export function App({ core }: AppProps) {
     } catch (error) {
       console.error('保存待办失败', error);
     } finally {
-      setSubmitting(false);
+      setBusy(false);
+    }
+  };
+
+  const handleToggleComplete = async (id: string) => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await core.toggleComplete(id);
+      if (result.ok) {
+        setTodos(core.getTodos());
+      }
+    } catch (error) {
+      console.error('更新待办完成状态失败', error);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -176,6 +198,75 @@ export function App({ core }: AppProps) {
     // Enter while composing IME text confirms the composition, not the 待办.
     if (event.key === 'Enter' && event.nativeEvent.isComposing) {
       event.preventDefault();
+    }
+  };
+
+  const startEditing = (todo: Todo) => {
+    setEditingId(todo.id);
+    setEditText(todo.text);
+    setEditError(null);
+  };
+
+  const cancelEditing = () => {
+    setEditingId(null);
+    setEditText('');
+    setEditError(null);
+    inputRef.current?.focus();
+  };
+
+  const handleEditSubmit = async (todoId: string) => {
+    if (savingEdit) {
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      const result = await core.editTodo(todoId, editText);
+      if (result.ok) {
+        setTodos(core.getTodos());
+        cancelEditing();
+        return;
+      }
+      if (result.error === 'EMPTY_TEXT') {
+        const original = core.getTodos().find((todo) => todo.id === todoId);
+        setEditText(original?.text ?? '');
+        setEditError('待办文字不能为空');
+        editInputRef.current?.focus();
+        return;
+      }
+      // The 待办 no longer exists; leave edit mode with the latest list.
+      setTodos(core.getTodos());
+      cancelEditing();
+    } catch (error) {
+      console.error('保存待办文字失败', error);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleEditKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // Enter while composing IME text confirms the composition, not the edit.
+    if (event.key === 'Enter' && event.nativeEvent.isComposing) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelEditing();
+    }
+  };
+
+  const handleDelete = async (todoId: string) => {
+    try {
+      const result = await core.deleteTodo(todoId);
+      if (result.ok) {
+        const remaining = core.getTodos();
+        setTodos(remaining);
+        if (editingId !== null && !remaining.some((todo) => todo.id === editingId)) {
+          cancelEditing();
+        }
+      }
+    } catch (error) {
+      console.error('删除待办失败', error);
     }
   };
 
@@ -193,8 +284,97 @@ export function App({ core }: AppProps) {
                 }
               }}
             >
-              <span className="todo-text">{todo.text}</span>
-              <TodoTimeButton todo={todo} onWheelSteps={handleTodoWheelSteps} />
+              {editingId === todo.id ? (
+                <form
+                  className="todo-edit-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void handleEditSubmit(todo.id);
+                  }}
+                >
+                  <input
+                    ref={editInputRef}
+                    className="todo-edit-input"
+                    type="text"
+                    value={editText}
+                    onChange={(event) => {
+                      setEditText(event.target.value);
+                      if (editError !== null) {
+                        setEditError(null);
+                      }
+                    }}
+                    onKeyDown={handleEditKeyDown}
+                    aria-label="编辑待办文字"
+                    aria-invalid={editError !== null}
+                    autoFocus
+                  />
+                  <div className="todo-actions">
+                    <button
+                      className="todo-action todo-action--primary"
+                      type="submit"
+                      disabled={savingEdit}
+                    >
+                      保存
+                    </button>
+                    <button
+                      className="todo-action"
+                      type="button"
+                      onClick={cancelEditing}
+                      disabled={savingEdit}
+                    >
+                      取消
+                    </button>
+                  </div>
+                  {editError !== null && (
+                    <p className="todo-edit-error" role="alert">
+                      {editError}
+                    </p>
+                  )}
+                </form>
+              ) : (
+                <>
+                  <div className="todo-row">
+                    <input
+                      className="todo-checkbox"
+                      type="checkbox"
+                      checked={todo.completed}
+                      onChange={() => {
+                        void handleToggleComplete(todo.id);
+                      }}
+                      disabled={busy}
+                      aria-label={todo.completed ? `取消完成「${todo.text}」` : `完成「${todo.text}」`}
+                    />
+                    <span
+                      className={`todo-text${todo.completed ? ' todo-text--completed' : ''}`}
+                      onDoubleClick={() => startEditing(todo)}
+                      title="双击编辑"
+                    >
+                      {todo.text}
+                    </span>
+                  </div>
+                  <div className="todo-actions">
+                    <TodoTimeButton todo={todo} onWheelSteps={handleTodoWheelSteps} />
+                    <button
+                      className="todo-action"
+                      type="button"
+                      onClick={() => startEditing(todo)}
+                      aria-label={`编辑待办：${todo.text}`}
+                      title="编辑"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      className="todo-action todo-action--danger"
+                      type="button"
+                      onClick={() => void handleDelete(todo.id)}
+                      aria-label={`删除待办：${todo.text}`}
+                      title="删除"
+                    >
+                      删除
+                    </button>
+                  </div>
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -223,7 +403,7 @@ export function App({ core }: AppProps) {
           type="submit"
           aria-label="发送"
           title="发送"
-          disabled={submitting}
+          disabled={busy}
         >
           <EnterIcon />
         </button>

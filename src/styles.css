@@ -54,11 +54,100 @@ body {
   line-height: 1.45;
 }
 
+.todo-row {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.todo-checkbox {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  accent-color: #3b7cff;
+  cursor: pointer;
+}
+
+.todo-checkbox:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.todo-checkbox:focus-visible {
+  outline: 2px solid #1f4fbf;
+  outline-offset: 2px;
+}
+
 .todo-text {
   flex: 1;
   min-width: 0;
   word-break: break-word;
   white-space: pre-wrap;
+}
+
+.todo-text--completed {
+  color: #8a919c;
+  text-decoration: line-through;
+}
+
+.todo-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.todo-action {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #d5d9e0;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #4b5563;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.todo-action:hover {
+  background: #f5f6f8;
+  border-color: #b8bec8;
+  color: #1f2329;
+}
+
+.todo-action:focus-visible {
+  outline: 2px solid #1f4fbf;
+  outline-offset: 2px;
+}
+
+.todo-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.todo-action--primary {
+  border-color: #3b7cff;
+  background: #3b7cff;
+  color: #ffffff;
+}
+
+.todo-action--primary:hover {
+  border-color: #2f6be6;
+  background: #2f6be6;
+  color: #ffffff;
+}
+
+.todo-action--danger:hover {
+  border-color: #e5484d;
+  background: #fff1f1;
+  color: #d03050;
 }
 
 /* 时间按钮：右侧显示该待办的专注时长，悬浮滚轮可调整。 */
@@ -67,14 +156,14 @@ body {
   align-items: center;
   gap: 4px;
   flex: none;
-  height: 30px;
+  height: 28px;
   padding: 0 10px;
   border: 1px solid #d5d9e0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: #f7f8fa;
   color: #3d4757;
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
@@ -106,6 +195,48 @@ body {
   border-color: #d9871f;
   background: #fff0dc;
   color: #a2550a;
+}
+
+.todo-edit-form {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.todo-edit-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid #d5d9e0;
+  border-radius: 7px;
+  background: #ffffff;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.todo-edit-input:focus {
+  border-color: #3b7cff;
+  box-shadow: 0 0 0 3px rgba(59, 124, 255, 0.16);
+}
+
+.todo-edit-input[aria-invalid='true'] {
+  border-color: #e5484d;
+}
+
+.todo-edit-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: #d03050;
+  font-size: 12px;
 }
 
 /* New 待办 unfolds upward from the composer at the bottom. */
