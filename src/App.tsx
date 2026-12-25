@@ -245,7 +245,8 @@ export function App({ core }: AppProps) {
     [core, refreshTodos],
   );
 
-  const inputRef = useWheelSteps<HTMLInputElement>(handleInputWheelSteps);
+  const textInputRef = useRef<HTMLInputElement>(null);
+  const composerRef = useWheelSteps<HTMLFormElement>(handleInputWheelSteps);
 
   useEffect(() => {
     // Only a newly added 待办 should scroll into view; hierarchy changes keep the viewport.
@@ -325,7 +326,7 @@ export function App({ core }: AppProps) {
         refreshTodos();
         setEnteringId(result.todo.id);
         setText('');
-        inputRef.current?.focus();
+        textInputRef.current?.focus();
       }
     } catch (error) {
       console.error('保存待办失败', error);
@@ -364,7 +365,7 @@ export function App({ core }: AppProps) {
 
   const cancelEditing = () => {
     setEditState(IDLE_EDIT);
-    inputRef.current?.focus();
+    textInputRef.current?.focus();
   };
 
   const handleEditSubmit = async (todoId: string) => {
@@ -624,9 +625,9 @@ export function App({ core }: AppProps) {
           {hierarchyHint.message}
         </p>
       )}
-      <form className="composer" onSubmit={handleSubmit}>
+      <form className="composer" onSubmit={handleSubmit} ref={composerRef}>
         <input
-          ref={inputRef}
+          ref={textInputRef}
           className="composer-input"
           type="text"
           value={text}
@@ -640,7 +641,7 @@ export function App({ core }: AppProps) {
           className={`composer-focus-minutes${
             isCountupFocus(inputFocusMinutes) ? ' composer-focus-minutes--countup' : ''
           }`}
-          title="悬浮在输入框上滚动滚轮调整专注时长"
+          title="悬浮输入框或时长上滚动滚轮调整专注时长"
           aria-live="polite"
         >
           {formatFocusMinutes(inputFocusMinutes)}
