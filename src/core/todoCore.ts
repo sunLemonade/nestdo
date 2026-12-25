@@ -6,9 +6,22 @@ export interface TodoCorePorts {
   storage: Storage;
 }
 
-export type TodoErrorCode = 'EMPTY_TEXT' | 'INVALID_FOCUS_MINUTES';
+export type TodoErrorCode =
+  | 'EMPTY_TEXT'
+  | 'INVALID_FOCUS_MINUTES'
+  | 'INVALID_STEP'
+  | 'TODO_NOT_FOUND'
+  | 'ACTIVE_FOCUS_TIMER';
 
 export type AddTodoResult =
+  | { ok: true; todo: Todo }
+  | { ok: false; error: TodoErrorCode };
+
+export type AdjustInputFocusMinutesResult =
+  | { ok: true; inputFocusMinutes: FocusMinutes }
+  | { ok: false; error: TodoErrorCode };
+
+export type AdjustTodoFocusMinutesResult =
   | { ok: true; todo: Todo }
   | { ok: false; error: TodoErrorCode };
 
@@ -18,6 +31,20 @@ export const DEFAULT_FOCUS_MINUTES = 5;
 const MIN_FOCUS_MINUTES = 0;
 const MAX_FOCUS_MINUTES = 120;
 const FOCUS_STEP_MINUTES = 5;
+
+/** 专注时长为 0 时是正计时，大于 0 时是倒计时。 */
+export function focusModeFor(focusMinutes: FocusMinutes): FocusTimer['mode'] {
+  return focusMinutes === 0 ? 'countup' : 'countdown';
+}
+
+/** 输入框与时间按钮上的专注时长文案。 */
+export function formatFocusMinutes(focusMinutes: FocusMinutes): string {
+  return focusMinutes === 0 ? '正计时' : `${focusMinutes} 分钟`;
+}
+
+function clampFocusMinutes(value: number): FocusMinutes {
+  return Math.min(MAX_FOCUS_MINUTES, Math.max(MIN_FOCUS_MINUTES, value));
+}
 
 function isValidFocusMinutes(value: unknown): value is FocusMinutes {
   return (
@@ -150,6 +177,7 @@ function createId(): string {
 
 export class TodoCore {
   private state: AppState;
+  private mutationQueue: Promise<void> = Promise.resolve();
 
   private constructor(
     private readonly ports: TodoCorePorts,
@@ -174,33 +202,93 @@ export class TodoCore {
       .map((todo) => ({ ...todo }));
   }
 
-  async addTodo(
-    text: string,
-    focusMinutes: FocusMinutes = this.state.inputFocusMinutes,
-  ): Promise<AddTodoResult> {
-    const trimmed = text.trim();
-    if (trimmed.length === 0) {
-      return { ok: false, error: 'EMPTY_TEXT' };
-    }
-    if (!isValidFocusMinutes(focusMinutes)) {
-      return { ok: false, error: 'INVALID_FOCUS_MINUTES' };
-    }
+  addTodo(text: string, focusMinutes?: FocusMinutes): Promise<AddTodoResult> {
+    return this.enqueue<AddTodoResult>(async () => {
+      const trimmed = text.trim();
+      if (trimmed.length === 0) {
+        return { ok: false, error: 'EMPTY_TEXT' };
+      }
+      const resolvedFocusMinutes = focusMinutes ?? this.state.inputFocusMinutes;
+      if (!isValidFocusMinutes(resolvedFocusMinutes)) {
+        return { ok: false, error: 'INVALID_FOCUS_MINUTES' };
+      }
 
-    const todo: Todo = {
-      id: createId(),
-      text: trimmed,
-      parentId: null,
-      order: this.nextTopLevelOrder(),
-      completed: false,
-      completedAt: null,
-      focusMinutes,
-    };
-    const nextState: AppState = { ...this.state, todos: [...this.state.todos, todo] };
+      const todo: Todo = {
+        id: createId(),
+        text: trimmed,
+        parentId: null,
+        order: this.nextTopLevelOrder(),
+        completed: false,
+        completedAt: null,
+        focusMinutes: resolvedFocusMinutes,
+      };
+      const nextState: AppState = { ...this.state, todos: [...this.state.todos, todo] };
 
-    await this.persist(nextState);
-    this.state = nextState;
+      await this.persist(nextState);
+      this.state = nextState;
 
-    return { ok: true, todo: { ...todo } };
+      return { ok: true, todo: { ...todo } };
+    });
+  }
+
+  /** 按滚轮格数调整输入框的专注时长，一格为 5 分钟。 */
+  adjustInputFocusMinutes(steps: number): Promise<AdjustInputFocusMinutesResult> {
+    return this.enqueue<AdjustInputFocusMinutesResult>(async () => {
+      if (!Number.isInteger(steps)) {
+        return { ok: false, error: 'INVALID_STEP' };
+      }
+      const inputFocusMinutes = clampFocusMinutes(
+        this.state.inputFocusMinutes + steps * FOCUS_STEP_MINUTES,
+      );
+      if (inputFocusMinutes === this.state.inputFocusMinutes) {
+        return { ok: true, inputFocusMinutes };
+      }
+      const nextState: AppState = { ...this.state, inputFocusMinutes };
+
+      await this.persist(nextState);
+      this.state = nextState;
+
+      return { ok: true, inputFocusMinutes };
+    });
+  }
+
+  /** 按滚轮格数调整指定待办的专注时长，一格为 5 分钟。 */
+  adjustTodoFocusMinutes(id: string, steps: number): Promise<AdjustTodoFocusMinutesResult> {
+    return this.enqueue<AdjustTodoFocusMinutesResult>(async () => {
+      if (!Number.isInteger(steps)) {
+        return { ok: false, error: 'INVALID_STEP' };
+      }
+      const current = this.state.todos.find((todo) => todo.id === id);
+      if (current === undefined) {
+        return { ok: false, error: 'TODO_NOT_FOUND' };
+      }
+      if (this.state.focusTimer !== null && this.state.focusTimer.todoId === id) {
+        return { ok: false, error: 'ACTIVE_FOCUS_TIMER' };
+      }
+      const focusMinutes = clampFocusMinutes(current.focusMinutes + steps * FOCUS_STEP_MINUTES);
+      if (focusMinutes === current.focusMinutes) {
+        return { ok: true, todo: { ...current } };
+      }
+      const updated: Todo = { ...current, focusMinutes };
+      const nextState: AppState = {
+        ...this.state,
+        todos: this.state.todos.map((todo) => (todo.id === id ? updated : todo)),
+      };
+
+      await this.persist(nextState);
+      this.state = nextState;
+
+      return { ok: true, todo: { ...updated } };
+    });
+  }
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.mutationQueue.then(operation);
+    this.mutationQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
   }
 
   private nextTopLevelOrder(): number {

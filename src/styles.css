@@ -44,6 +44,9 @@ body {
 }
 
 .todo-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 12px 14px;
   border-radius: 10px;
   background: #ffffff;
@@ -52,8 +55,57 @@ body {
 }
 
 .todo-text {
+  flex: 1;
+  min-width: 0;
   word-break: break-word;
   white-space: pre-wrap;
+}
+
+/* 时间按钮：右侧显示该待办的专注时长，悬浮滚轮可调整。 */
+.todo-time-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #d5d9e0;
+  border-radius: 8px;
+  background: #f7f8fa;
+  color: #3d4757;
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.todo-time-button:hover {
+  border-color: #3b7cff;
+  background: #eef4ff;
+  color: #2f6be6;
+}
+
+.todo-time-button:focus-visible {
+  outline: 2px solid #1f4fbf;
+  outline-offset: 2px;
+}
+
+.todo-time-button--countup {
+  border-color: #f2c38b;
+  background: #fff7ec;
+  color: #a2550a;
+}
+
+.todo-time-button--countup:hover {
+  border-color: #d9871f;
+  background: #fff0dc;
+  color: #a2550a;
 }
 
 /* New 待办 unfolds upward from the composer at the bottom. */
@@ -110,6 +162,29 @@ body {
 .composer-input:focus {
   border-color: #3b7cff;
   box-shadow: 0 0 0 3px rgba(59, 124, 255, 0.16);
+}
+
+/* 发送按钮左侧的下一条待办专注时长。 */
+.composer-focus-minutes {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 72px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: #e9edf3;
+  color: #3d4757;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.composer-focus-minutes--countup {
+  background: #fff0dc;
+  color: #a2550a;
 }
 
 .composer-send {
