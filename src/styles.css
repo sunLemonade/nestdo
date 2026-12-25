@@ -51,9 +51,41 @@ body {
   line-height: 1.45;
 }
 
+.todo-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.todo-checkbox {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  accent-color: #3b7cff;
+  cursor: pointer;
+}
+
+.todo-checkbox:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.todo-checkbox:focus-visible {
+  outline: 2px solid #1f4fbf;
+  outline-offset: 2px;
+}
+
 .todo-text {
+  flex: 1;
+  min-width: 0;
   word-break: break-word;
   white-space: pre-wrap;
+}
+
+.todo-text--completed {
+  color: #8a919c;
+  text-decoration: line-through;
 }
 
 /* New 待办 unfolds upward from the composer at the bottom. */

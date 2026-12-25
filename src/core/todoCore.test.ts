@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TodoCore } from './todoCore';
 import type { Clock, Storage } from './ports';
+import type { Todo } from './types';
 
 class FakeClock implements Clock {
   constructor(private current: number) {}
@@ -38,6 +39,29 @@ class MemoryStorage implements Storage {
 
 function makeCore(storage: MemoryStorage, clock = new FakeClock(1_000)) {
   return TodoCore.load({ clock, storage });
+}
+
+function texts(core: TodoCore): string[] {
+  return core.getTodos().map((todo) => todo.text);
+}
+
+function savedTodo(overrides: Partial<Todo> & Pick<Todo, 'id' | 'text' | 'order'>): Todo {
+  return {
+    parentId: null,
+    completed: false,
+    completedAt: null,
+    focusMinutes: 5,
+    ...overrides,
+  };
+}
+
+function savedState(todos: Todo[]): string {
+  return JSON.stringify({
+    schemaVersion: 1,
+    todos,
+    inputFocusMinutes: 5,
+    focusTimer: null,
+  });
 }
 
 describe('TodoCore', () => {
@@ -190,6 +214,230 @@ describe('TodoCore', () => {
         focusTimer: null,
       });
     }
+  });
+
+  it('checks a 待办 as 已完成 with completedAt = now and persists it', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    await core.addTodo('买牛奶', 5);
+    const before = core.getTodos()[0];
+
+    const result = await core.toggleComplete(before.id, 12_345);
+
+    expect(result).toEqual({
+      ok: true,
+      todo: { ...before, completed: true, completedAt: 12_345 },
+    });
+    const after = core.getTodos()[0];
+    expect(after).toMatchObject({
+      id: before.id,
+      parentId: before.parentId,
+      order: before.order,
+      completed: true,
+      completedAt: 12_345,
+    });
+    expect(storage.saveCount).toBe(2);
+    expect(JSON.parse(storage.snapshot() as string)).toEqual(core.getState());
+  });
+
+  it('unchecks a 已完成 待办 and clears completedAt', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    await core.addTodo('买牛奶', 5);
+    const { id } = core.getTodos()[0];
+    await core.toggleComplete(id, 12_345);
+
+    const result = await core.toggleComplete(id, 99_999);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.todo.completed).toBe(false);
+      expect(result.todo.completedAt).toBeNull();
+    }
+    expect(core.getTodos()[0]).toMatchObject({ completed: false, completedAt: null });
+  });
+
+  it('rejects toggling an unknown 待办 without saving', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+
+    const result = await core.toggleComplete('missing', 1_000);
+
+    expect(result).toEqual({ ok: false, error: 'TODO_NOT_FOUND' });
+    expect(storage.saveCount).toBe(0);
+  });
+
+  it('uses the injected clock when completing a 待办 without an explicit time', async () => {
+    const clock = new FakeClock(50_000);
+    const core = await makeCore(new MemoryStorage(), clock);
+    await core.addTodo('买牛奶', 5);
+    const { id } = core.getTodos()[0];
+
+    const result = await core.toggleComplete(id);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.todo.completedAt).toBe(50_000);
+    }
+  });
+
+  it('places 已完成 待办 above uncompleted siblings, most recently completed on top', async () => {
+    const core = await makeCore(new MemoryStorage());
+    for (const text of ['A', 'B', 'C', 'D']) {
+      await core.addTodo(text, 5);
+    }
+    const [a, b, c, d] = core.getTodos();
+
+    await core.toggleComplete(c.id, 2_000);
+    expect(texts(core)).toEqual(['C', 'A', 'B', 'D']);
+
+    await core.toggleComplete(a.id, 3_000);
+    expect(texts(core)).toEqual(['A', 'C', 'B', 'D']);
+
+    await core.toggleComplete(d.id, 1_000);
+    expect(texts(core)).toEqual(['A', 'C', 'D', 'B']);
+
+    expect(b.id).toBeTruthy();
+  });
+
+  it('keeps uncompleted siblings in order while completed ones move ahead of them', async () => {
+    const core = await makeCore(new MemoryStorage());
+    for (const text of ['第一件', '第二件', '第三件']) {
+      await core.addTodo(text, 5);
+    }
+    const [, second] = core.getTodos();
+
+    await core.toggleComplete(second.id, 1_000);
+
+    expect(texts(core)).toEqual(['第二件', '第一件', '第三件']);
+  });
+
+  it('restores a 待办 to its original position among uncompleted siblings when unchecked', async () => {
+    const core = await makeCore(new MemoryStorage());
+    for (const text of ['A', 'B', 'C', 'D']) {
+      await core.addTodo(text, 5);
+    }
+    const [a, b, c, d] = core.getTodos();
+    await core.toggleComplete(c.id, 2_000);
+    await core.toggleComplete(a.id, 3_000);
+    await core.toggleComplete(d.id, 1_000);
+    expect(texts(core)).toEqual(['A', 'C', 'D', 'B']);
+
+    await core.toggleComplete(c.id, 4_000);
+
+    expect(texts(core)).toEqual(['A', 'D', 'B', 'C']);
+    const orderNumbers = core.getTodos().map((todo) => todo.order);
+    expect(orderNumbers).toEqual([0, 3, 1, 2]);
+    expect(b.id).toBeTruthy();
+  });
+
+  it('sorts each nested 同级 group independently and keeps subtrees under their parent', async () => {
+    const storage = new MemoryStorage(
+      savedState([
+        savedTodo({ id: 'a', text: '父A', order: 0 }),
+        savedTodo({ id: 'a1', text: '子A1', parentId: 'a', order: 0 }),
+        savedTodo({ id: 'a2', text: '子A2', parentId: 'a', order: 1 }),
+        savedTodo({ id: 'b', text: '父B', order: 1 }),
+        savedTodo({ id: 'b1', text: '子B1', parentId: 'b', order: 0 }),
+        savedTodo({ id: 'b2', text: '子B2', parentId: 'b', order: 1 }),
+      ]),
+    );
+    const core = await makeCore(storage);
+    expect(texts(core)).toEqual(['父A', '子A1', '子A2', '父B', '子B1', '子B2']);
+
+    await core.toggleComplete('a2', 2_000);
+    expect(texts(core)).toEqual(['父A', '子A2', '子A1', '父B', '子B1', '子B2']);
+
+    await core.toggleComplete('b2', 3_000);
+    await core.toggleComplete('b1', 2_500);
+    expect(texts(core)).toEqual(['父A', '子A2', '子A1', '父B', '子B2', '子B1']);
+
+    await core.toggleComplete('b', 5_000);
+    expect(texts(core)).toEqual(['父B', '子B2', '子B1', '父A', '子A2', '子A1']);
+
+    await core.toggleComplete('b', 6_000);
+    expect(texts(core)).toEqual(['父A', '子A2', '子A1', '父B', '子B2', '子B1']);
+  });
+
+  it('does not cascade completion to 子待办 and preserves parentId, order and children', async () => {
+    const storage = new MemoryStorage(
+      savedState([
+        savedTodo({ id: 'a', text: '父A', order: 1 }),
+        savedTodo({ id: 'a1', text: '子A1', parentId: 'a', order: 0 }),
+        savedTodo({ id: 'a2', text: '子A2', parentId: 'a', order: 1 }),
+        savedTodo({ id: 'b', text: '父B', order: 0 }),
+      ]),
+    );
+    const core = await makeCore(storage);
+    const childrenBefore = core.getTodos().filter((todo) => todo.parentId === 'a');
+
+    const result = await core.toggleComplete('a', 7_000);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.todo).toMatchObject({
+        id: 'a',
+        parentId: null,
+        order: 1,
+        completed: true,
+        completedAt: 7_000,
+      });
+    }
+    const childrenAfter = core.getTodos().filter((todo) => todo.parentId === 'a');
+    expect(childrenAfter).toEqual(childrenBefore);
+    expect(childrenAfter.every((todo) => !todo.completed && todo.completedAt === null)).toBe(true);
+    expect(texts(core)).toEqual(['父A', '子A1', '子A2', '父B']);
+  });
+
+  it('keeps completion state and sibling ordering after a restart', async () => {
+    const storage = new MemoryStorage();
+    const first = await makeCore(storage);
+    for (const text of ['A', 'B', 'C']) {
+      await first.addTodo(text, 5);
+    }
+    const [a, , c] = first.getTodos();
+    await first.toggleComplete(c.id, 2_000);
+    await first.toggleComplete(a.id, 3_000);
+    expect(texts(first)).toEqual(['A', 'C', 'B']);
+    const stateBeforeRestart = first.getState();
+
+    const restarted = await makeCore(new MemoryStorage(storage.snapshot()));
+
+    expect(restarted.getState()).toEqual(stateBeforeRestart);
+    expect(texts(restarted)).toEqual(['A', 'C', 'B']);
+    expect(restarted.getTodos().map((todo) => [todo.text, todo.completed, todo.completedAt])).toEqual([
+      ['A', true, 3_000],
+      ['C', true, 2_000],
+      ['B', false, null],
+    ]);
+
+    await restarted.toggleComplete(c.id, 4_000);
+    expect(texts(restarted)).toEqual(['A', 'B', 'C']);
+  });
+
+  it('preserves nested completion ordering after a restart', async () => {
+    const initial = new MemoryStorage(
+      savedState([
+        savedTodo({ id: 'a', text: '父A', order: 0 }),
+        savedTodo({ id: 'a1', text: '子A1', parentId: 'a', order: 0 }),
+        savedTodo({ id: 'a2', text: '子A2', parentId: 'a', order: 1 }),
+        savedTodo({ id: 'b', text: '父B', order: 1 }),
+      ]),
+    );
+    const first = await makeCore(initial);
+    await first.toggleComplete('a2', 1_000);
+    await first.toggleComplete('b', 2_000);
+    expect(texts(first)).toEqual(['父B', '父A', '子A2', '子A1']);
+
+    const restarted = await makeCore(new MemoryStorage(initial.snapshot()));
+
+    expect(texts(restarted)).toEqual(['父B', '父A', '子A2', '子A1']);
+    expect(restarted.getTodos().map((todo) => [todo.id, todo.parentId, todo.order])).toEqual([
+      ['b', null, 1],
+      ['a', null, 0],
+      ['a2', 'a', 1],
+      ['a1', 'a', 0],
+    ]);
   });
 
   it('does not expose internal state through returned snapshots', async () => {

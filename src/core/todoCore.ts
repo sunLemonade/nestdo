@@ -6,9 +6,13 @@ export interface TodoCorePorts {
   storage: Storage;
 }
 
-export type TodoErrorCode = 'EMPTY_TEXT' | 'INVALID_FOCUS_MINUTES';
+export type TodoErrorCode = 'EMPTY_TEXT' | 'INVALID_FOCUS_MINUTES' | 'TODO_NOT_FOUND';
 
 export type AddTodoResult =
+  | { ok: true; todo: Todo }
+  | { ok: false; error: TodoErrorCode };
+
+export type ToggleCompleteResult =
   | { ok: true; todo: Todo }
   | { ok: false; error: TodoErrorCode };
 
@@ -138,6 +142,23 @@ function parseState(raw: string): AppState | null {
   };
 }
 
+function compareSiblings(a: Todo, b: Todo): number {
+  if (a.completed !== b.completed) {
+    return a.completed ? -1 : 1;
+  }
+  if (a.completed && b.completed) {
+    const aCompletedAt = a.completedAt ?? Number.NEGATIVE_INFINITY;
+    const bCompletedAt = b.completedAt ?? Number.NEGATIVE_INFINITY;
+    if (aCompletedAt !== bCompletedAt) {
+      return bCompletedAt - aCompletedAt;
+    }
+  }
+  if (a.order !== b.order) {
+    return a.order - b.order;
+  }
+  return a.id.localeCompare(b.id);
+}
+
 let fallbackIdCounter = 0;
 
 function createId(): string {
@@ -169,9 +190,36 @@ export class TodoCore {
   }
 
   getTodos(): Todo[] {
-    return [...this.state.todos]
-      .sort((a, b) => a.order - b.order)
-      .map((todo) => ({ ...todo }));
+    const ids = new Set(this.state.todos.map((todo) => todo.id));
+    const byParent = new Map<string | null, Todo[]>();
+    for (const todo of this.state.todos) {
+      const hasKnownParent =
+        todo.parentId !== null && todo.parentId !== todo.id && ids.has(todo.parentId);
+      const parentKey = hasKnownParent ? todo.parentId : null;
+      const siblings = byParent.get(parentKey);
+      if (siblings) {
+        siblings.push(todo);
+      } else {
+        byParent.set(parentKey, [todo]);
+      }
+    }
+
+    const ordered: Todo[] = [];
+    const visited = new Set<string>();
+    const visit = (parentId: string | null) => {
+      const siblings = [...(byParent.get(parentId) ?? [])].sort(compareSiblings);
+      for (const sibling of siblings) {
+        if (visited.has(sibling.id)) {
+          continue;
+        }
+        visited.add(sibling.id);
+        ordered.push(sibling);
+        visit(sibling.id);
+      }
+    };
+    visit(null);
+
+    return ordered.map((todo) => ({ ...todo }));
   }
 
   async addTodo(
@@ -201,6 +249,32 @@ export class TodoCore {
     this.state = nextState;
 
     return { ok: true, todo: { ...todo } };
+  }
+
+  async toggleComplete(
+    id: string,
+    now: number = this.ports.clock.now(),
+  ): Promise<ToggleCompleteResult> {
+    const existing = this.state.todos.find((todo) => todo.id === id);
+    if (existing === undefined) {
+      return { ok: false, error: 'TODO_NOT_FOUND' };
+    }
+
+    const completed = !existing.completed;
+    const updated: Todo = {
+      ...existing,
+      completed,
+      completedAt: completed ? now : null,
+    };
+    const nextState: AppState = {
+      ...this.state,
+      todos: this.state.todos.map((todo) => (todo.id === id ? updated : todo)),
+    };
+
+    await this.persist(nextState);
+    this.state = nextState;
+
+    return { ok: true, todo: { ...updated } };
   }
 
   private nextTopLevelOrder(): number {
