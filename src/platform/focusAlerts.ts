@@ -29,6 +29,14 @@ function getAudioContext(): AudioContext | null {
   return audioContext;
 }
 
+/** Returns whether system notifications may be sent, requesting permission if needed. */
+async function ensureNotificationPermission(): Promise<boolean> {
+  if (await isPermissionGranted()) {
+    return true;
+  }
+  return (await requestPermission()) === 'granted';
+}
+
 /**
  * 在用户点击开始时预热提示音与通知权限，
  * 以便倒计时归零时即使不在专注界面也能立即提醒。
@@ -41,15 +49,9 @@ export function primeFocusAlerts(): void {
     });
   }
   if (isTauri()) {
-    void isPermissionGranted()
-      .then(async (granted) => {
-        if (!granted) {
-          await requestPermission();
-        }
-      })
-      .catch((error: unknown) => {
-        console.error('请求系统通知权限失败', error);
-      });
+    void ensureNotificationPermission().catch((error: unknown) => {
+      console.error('请求系统通知权限失败', error);
+    });
   }
 }
 
@@ -107,11 +109,7 @@ async function sendFocusFinishedNotification(todoText: string): Promise<void> {
     return;
   }
   try {
-    let granted = await isPermissionGranted();
-    if (!granted) {
-      granted = (await requestPermission()) === 'granted';
-    }
-    if (granted) {
+    if (await ensureNotificationPermission()) {
       sendNotification({ title, body });
     }
   } catch (error) {

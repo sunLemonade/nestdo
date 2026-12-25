@@ -8,20 +8,20 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
+import { FocusFinishedNotice } from './FocusFinishedNotice';
 import { FocusOverlay } from './FocusOverlay';
+import { FocusReplaceDialog } from './FocusReplaceDialog';
 import { FocusTimerBar } from './FocusTimerBar';
 import {
   formatFocusMinutes,
+  isCountupFocus,
   MAX_TODO_LEVEL,
-  type FocusProgress,
   type TodoCore,
   type TodoErrorCode,
+  type TodoHierarchyState,
 } from './core/todoCore';
 import type { FocusMinutes, Todo } from './core/types';
-import { announceFocusFinished, primeFocusAlerts } from './platform/focusAlerts';
-
-const FOCUS_TICK_INTERVAL_MS = 250;
-const FINISHED_NOTICE_DURATION_MS = 8000;
+import { useFocusSession } from './useFocusSession';
 
 interface AppProps {
   core: TodoCore;
@@ -29,6 +29,22 @@ interface AppProps {
 
 /** Horizontal offset per 层级 step, in pixels. */
 const INDENT_STEP_PX = 20;
+
+interface EditState {
+  id: string | null;
+  text: string;
+  error: string | null;
+  saving: boolean;
+}
+
+const IDLE_EDIT: EditState = { id: null, text: '', error: null, saving: false };
+
+const FALLBACK_HIERARCHY_STATE: TodoHierarchyState = {
+  level: 1,
+  canIndent: false,
+  canOutdent: false,
+  indentBlockedBy: 'NO_PREVIOUS_SIBLING',
+};
 
 function EnterIcon() {
   return (
@@ -168,7 +184,7 @@ function TodoTimeButton({ todo, active, onWheelSteps, onStartFocus }: TodoTimeBu
     <button
       ref={buttonRef}
       type="button"
-      className={`todo-time-button${todo.focusMinutes === 0 ? ' todo-time-button--countup' : ''}${
+      className={`todo-time-button${isCountupFocus(todo.focusMinutes) ? ' todo-time-button--countup' : ''}${
         active ? ' todo-time-button--active' : ''
       }`}
       title={title}
@@ -188,27 +204,18 @@ export function App({ core }: AppProps) {
   );
   const [text, setText] = useState('');
   const [enteringId, setEnteringId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editText, setEditText] = useState('');
-  const [editError, setEditError] = useState<string | null>(null);
-  const [savingEdit, setSavingEdit] = useState(false);
-  const [progress, setProgress] = useState<FocusProgress | null>(() => core.getFocusProgress());
-  const [overlayOpen, setOverlayOpen] = useState(false);
-  const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
-  const [startupFinished] = useState(() => core.getStartupFocusFinished());
-  const [finishedNotice, setFinishedNotice] = useState<string | null>(() =>
-    startupFinished === null ? null : (startupFinished.todo?.text ?? ''),
-  );
+  const [listCommitBusy, setListCommitBusy] = useState(false);
+  const [editState, setEditState] = useState<EditState>(IDLE_EDIT);
   const [hierarchyHint, setHierarchyHint] = useState<{ seq: number; message: string } | null>(null);
   const hintSeq = useRef(0);
-  const startupAlertSentRef = useRef(false);
   const editInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
   const refocusRowIdRef = useRef<string | null>(null);
-  const levels = useMemo(() => core.getLevels(), [core, todos]);
-  const timerActive = progress !== null;
+  const refreshTodos = useCallback(() => setTodos(core.getTodos()), [core]);
+  const focusSession = useFocusSession({ core, onTodosChanged: refreshTodos });
+  const hierarchyStates = useMemo(() => core.getHierarchyStates(), [core, todos]);
+  const { progress, overlayOpen, replaceTargetId, finishedNotice } = focusSession;
 
   const handleInputWheelSteps = useCallback(
     async (steps: number) => {
@@ -229,108 +236,14 @@ export function App({ core }: AppProps) {
       try {
         const result = await core.adjustTodoFocusMinutes(id, steps);
         if (result.ok) {
-          setTodos(core.getTodos());
+          refreshTodos();
         }
       } catch (error) {
         console.error('保存专注时长失败', error);
       }
     },
-    [core],
+    [core, refreshTodos],
   );
-
-  const handleStartFocus = async (id: string) => {
-    primeFocusAlerts();
-    try {
-      const result = await core.startFocus(id);
-      if (result.ok) {
-        setReplaceTargetId(null);
-        setProgress(core.getFocusProgress());
-        setOverlayOpen(true);
-        return;
-      }
-      if (result.error === 'ACTIVE_FOCUS_TIMER') {
-        setReplaceTargetId(id);
-        return;
-      }
-      if (result.error === 'TODO_NOT_FOUND') {
-        setTodos(core.getTodos());
-        setProgress(core.getFocusProgress());
-      }
-    } catch (error) {
-      console.error('开始专注计时失败', error);
-    }
-  };
-
-  const handleConfirmReplace = async () => {
-    if (replaceTargetId === null) {
-      return;
-    }
-    const targetId = replaceTargetId;
-    primeFocusAlerts();
-    try {
-      const result = await core.startFocus(targetId, { replace: true });
-      setReplaceTargetId(null);
-      if (result.ok) {
-        setProgress(core.getFocusProgress());
-        setOverlayOpen(true);
-      } else if (result.error === 'TODO_NOT_FOUND') {
-        setTodos(core.getTodos());
-        setProgress(core.getFocusProgress());
-      }
-    } catch (error) {
-      console.error('替换专注计时失败', error);
-    }
-  };
-
-  const handleCancelReplace = () => {
-    setReplaceTargetId(null);
-  };
-
-  const handlePauseFocus = async () => {
-    try {
-      const result = await core.pauseFocus();
-      if (result.ok) {
-        setProgress(core.getFocusProgress());
-      } else if (result.error === 'NO_ACTIVE_FOCUS_TIMER') {
-        setProgress(null);
-        setOverlayOpen(false);
-      }
-    } catch (error) {
-      console.error('暂停专注计时失败', error);
-    }
-  };
-
-  const handleResumeFocus = async () => {
-    try {
-      const result = await core.resumeFocus();
-      if (result.ok) {
-        setProgress(core.getFocusProgress());
-      } else if (result.error === 'NO_ACTIVE_FOCUS_TIMER') {
-        setProgress(null);
-        setOverlayOpen(false);
-      }
-    } catch (error) {
-      console.error('继续专注计时失败', error);
-    }
-  };
-
-  const handleEndFocus = async () => {
-    try {
-      await core.endFocus();
-    } catch (error) {
-      console.error('结束专注计时失败', error);
-    }
-    setProgress(core.getFocusProgress());
-    setOverlayOpen(false);
-  };
-
-  /** 倒计时到点（运行中归零或启动恢复发现关闭期间到点）：显示提示并发出提醒。 */
-  const showFocusFinished = useCallback((todoText: string) => {
-    setProgress(null);
-    setOverlayOpen(false);
-    setFinishedNotice(todoText);
-    announceFocusFinished(todoText);
-  }, []);
 
   const inputRef = useWheelSteps<HTMLInputElement>(handleInputWheelSteps);
 
@@ -363,139 +276,29 @@ export function App({ core }: AppProps) {
     rowRefs.current.get(id)?.focus();
   }, [todos]);
 
-  // Ticks only while a 专注计时 is active; time math always comes from TodoCore's check.
-  useEffect(() => {
-    if (!timerActive) {
-      return;
-    }
-    let cancelled = false;
-    let timeoutId: number | undefined;
-    const poll = async () => {
-      try {
-        const result = await core.checkFocusTimer();
-        if (cancelled) {
-          return;
-        }
-        if (result.status === 'finished') {
-          showFocusFinished(result.todo?.text ?? '');
-        } else if (result.status === 'running') {
-          setProgress(result.progress);
-        } else {
-          setProgress(null);
-          setOverlayOpen(false);
-        }
-      } catch (error) {
-        console.error('检查专注计时失败', error);
-      }
-      if (!cancelled) {
-        timeoutId = window.setTimeout(() => {
-          void poll();
-        }, FOCUS_TICK_INTERVAL_MS);
-      }
-    };
-    timeoutId = window.setTimeout(() => {
-      void poll();
-    }, FOCUS_TICK_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      if (timeoutId !== undefined) {
-        window.clearTimeout(timeoutId);
-      }
-    };
-  }, [timerActive, core, showFocusFinished]);
-
-  // A 倒计时 that elapsed while the app was closed has already been cleared by
-  // TodoCore.load; announce the due reminder once after startup.
-  useEffect(() => {
-    if (startupAlertSentRef.current) {
-      return;
-    }
-    startupAlertSentRef.current = true;
-    if (startupFinished === null) {
-      return;
-    }
-    showFocusFinished(startupFinished.todo?.text ?? '');
-  }, [showFocusFinished, startupFinished]);
-
-  useEffect(() => {
-    if (finishedNotice === null) {
-      return;
-    }
-    const timeoutId = window.setTimeout(() => {
-      setFinishedNotice(null);
-    }, FINISHED_NOTICE_DURATION_MS);
-    return () => window.clearTimeout(timeoutId);
-  }, [finishedNotice]);
-
-  useEffect(() => {
-    if (!overlayOpen) {
-      return;
-    }
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOverlayOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [overlayOpen]);
-
-  useEffect(() => {
-    if (replaceTargetId === null) {
-      return;
-    }
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setReplaceTargetId(null);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [replaceTargetId]);
-
   const showHierarchyHint = useCallback((message: string) => {
     hintSeq.current += 1;
     setHierarchyHint({ seq: hintSeq.current, message });
   }, []);
 
-  const handleIndent = useCallback(
-    async (id: string) => {
+  const runHierarchyAction = useCallback(
+    async (action: 'indent' | 'outdent', id: string) => {
       try {
-        const result = await core.indent(id);
+        const result = action === 'indent' ? await core.indent(id) : await core.outdent(id);
         if (result.ok) {
           if (document.activeElement === rowRefs.current.get(id)) {
             refocusRowIdRef.current = id;
           }
-          setTodos(core.getTodos());
+          refreshTodos();
           setHierarchyHint(null);
         } else {
-          showHierarchyHint(hierarchyErrorMessage('indent', result.error));
+          showHierarchyHint(hierarchyErrorMessage(action, result.error));
         }
       } catch (error) {
-        console.error('缩进待办失败', error);
+        console.error(action === 'indent' ? '缩进待办失败' : '反缩进待办失败', error);
       }
     },
-    [core, showHierarchyHint],
-  );
-
-  const handleOutdent = useCallback(
-    async (id: string) => {
-      try {
-        const result = await core.outdent(id);
-        if (result.ok) {
-          if (document.activeElement === rowRefs.current.get(id)) {
-            refocusRowIdRef.current = id;
-          }
-          setTodos(core.getTodos());
-          setHierarchyHint(null);
-        } else {
-          showHierarchyHint(hierarchyErrorMessage('outdent', result.error));
-        }
-      } catch (error) {
-        console.error('反缩进待办失败', error);
-      }
-    },
-    [core, showHierarchyHint],
+    [core, refreshTodos, showHierarchyHint],
   );
 
   const handleRowKeyDown = (event: KeyboardEvent<HTMLLIElement>, todoId: string) => {
@@ -507,23 +310,19 @@ export function App({ core }: AppProps) {
       return;
     }
     event.preventDefault();
-    if (event.shiftKey) {
-      void handleOutdent(todoId);
-    } else {
-      void handleIndent(todoId);
-    }
+    void runHierarchyAction(event.shiftKey ? 'outdent' : 'indent', todoId);
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy) {
+    if (listCommitBusy) {
       return;
     }
-    setBusy(true);
+    setListCommitBusy(true);
     try {
       const result = await core.addTodo(text);
       if (result.ok) {
-        setTodos(core.getTodos());
+        refreshTodos();
         setEnteringId(result.todo.id);
         setText('');
         inputRef.current?.focus();
@@ -531,24 +330,24 @@ export function App({ core }: AppProps) {
     } catch (error) {
       console.error('保存待办失败', error);
     } finally {
-      setBusy(false);
+      setListCommitBusy(false);
     }
   };
 
   const handleToggleComplete = async (id: string) => {
-    if (busy) {
+    if (listCommitBusy) {
       return;
     }
-    setBusy(true);
+    setListCommitBusy(true);
     try {
       const result = await core.toggleComplete(id);
       if (result.ok) {
-        setTodos(core.getTodos());
+        refreshTodos();
       }
     } catch (error) {
       console.error('更新待办完成状态失败', error);
     } finally {
-      setBusy(false);
+      setListCommitBusy(false);
     }
   };
 
@@ -560,45 +359,44 @@ export function App({ core }: AppProps) {
   };
 
   const startEditing = (todo: Todo) => {
-    setEditingId(todo.id);
-    setEditText(todo.text);
-    setEditError(null);
+    setEditState({ id: todo.id, text: todo.text, error: null, saving: false });
   };
 
   const cancelEditing = () => {
-    setEditingId(null);
-    setEditText('');
-    setEditError(null);
+    setEditState(IDLE_EDIT);
     inputRef.current?.focus();
   };
 
   const handleEditSubmit = async (todoId: string) => {
-    if (savingEdit) {
+    if (editState.saving) {
       return;
     }
-    setSavingEdit(true);
+    setEditState((current) => ({ ...current, saving: true }));
     try {
-      const result = await core.editTodo(todoId, editText);
+      const result = await core.editTodo(todoId, editState.text);
       if (result.ok) {
-        setTodos(core.getTodos());
-        setProgress(core.getFocusProgress());
+        refreshTodos();
+        focusSession.refreshProgress();
         cancelEditing();
         return;
       }
       if (result.error === 'EMPTY_TEXT') {
         const original = core.getTodos().find((todo) => todo.id === todoId);
-        setEditText(original?.text ?? '');
-        setEditError('待办文字不能为空');
+        setEditState((current) => ({
+          ...current,
+          text: original?.text ?? '',
+          error: '待办文字不能为空',
+        }));
         editInputRef.current?.focus();
         return;
       }
       // The 待办 no longer exists; leave edit mode with the latest list.
-      setTodos(core.getTodos());
+      refreshTodos();
       cancelEditing();
     } catch (error) {
       console.error('保存待办文字失败', error);
     } finally {
-      setSavingEdit(false);
+      setEditState((current) => ({ ...current, saving: false }));
     }
   };
 
@@ -620,12 +418,8 @@ export function App({ core }: AppProps) {
       if (result.ok) {
         const remaining = core.getTodos();
         setTodos(remaining);
-        const nextProgress = core.getFocusProgress();
-        setProgress(nextProgress);
-        if (nextProgress === null) {
-          setOverlayOpen(false);
-        }
-        if (editingId !== null && !remaining.some((todo) => todo.id === editingId)) {
+        focusSession.refreshProgress();
+        if (editState.id !== null && !remaining.some((todo) => todo.id === editState.id)) {
           cancelEditing();
         }
       }
@@ -643,31 +437,25 @@ export function App({ core }: AppProps) {
   return (
     <div className="app">
       {progress !== null && !overlayOpen && (
-        <FocusTimerBar progress={progress} onOpen={() => setOverlayOpen(true)} />
+        <FocusTimerBar progress={progress} onOpen={focusSession.openOverlay} />
       )}
       {finishedNotice !== null && (
-        <div className="focus-finished-notice" role="status">
-          <span>
-            {finishedNotice.length > 0
-              ? `专注时间到：「${finishedNotice}」`
-              : '专注时间到'}
-          </span>
-          <button
-            className="focus-finished-notice-button"
-            type="button"
-            onClick={() => setFinishedNotice(null)}
-          >
-            知道了
-          </button>
-        </div>
+        <FocusFinishedNotice
+          todoText={finishedNotice}
+          onDismiss={focusSession.dismissFinishedNotice}
+        />
       )}
       <div className="todo-area" ref={listRef}>
         <ul className="todo-list" aria-label="待办列表">
           {todos.map((todo) => {
-            const level = levels[todo.id] ?? 1;
-            const isEditing = editingId === todo.id;
-            const canOutdent = level > 1;
-            const canIndent = level < MAX_TODO_LEVEL;
+            const { level, canIndent, canOutdent, indentBlockedBy } =
+              hierarchyStates[todo.id] ?? FALLBACK_HIERARCHY_STATE;
+            const isEditing = editState.id === todo.id;
+            const indentTitle = canIndent
+              ? '缩进（Tab）：成为上方相邻同级待办的子待办'
+              : indentBlockedBy === 'MAX_LEVEL_REACHED'
+                ? `已达最大层级（第 ${MAX_TODO_LEVEL} 级），无法继续缩进（Tab）`
+                : '没有上方相邻的同级待办，无法缩进（Tab）';
             return (
               <li
                 key={todo.id}
@@ -714,23 +502,21 @@ export function App({ core }: AppProps) {
                       ref={editInputRef}
                       className="todo-edit-input"
                       type="text"
-                      value={editText}
+                      value={editState.text}
                       onChange={(event) => {
-                        setEditText(event.target.value);
-                        if (editError !== null) {
-                          setEditError(null);
-                        }
+                        const value = event.target.value;
+                        setEditState((current) => ({ ...current, text: value, error: null }));
                       }}
                       onKeyDown={handleEditKeyDown}
                       aria-label="编辑待办文字"
-                      aria-invalid={editError !== null}
+                      aria-invalid={editState.error !== null}
                       autoFocus
                     />
                     <div className="todo-actions">
                       <button
                         className="todo-action todo-action--primary"
                         type="submit"
-                        disabled={savingEdit}
+                        disabled={editState.saving}
                       >
                         保存
                       </button>
@@ -738,14 +524,14 @@ export function App({ core }: AppProps) {
                         className="todo-action"
                         type="button"
                         onClick={cancelEditing}
-                        disabled={savingEdit}
+                        disabled={editState.saving}
                       >
                         取消
                       </button>
                     </div>
-                    {editError !== null && (
+                    {editState.error !== null && (
                       <p className="todo-edit-error" role="alert">
-                        {editError}
+                        {editState.error}
                       </p>
                     )}
                   </form>
@@ -759,7 +545,7 @@ export function App({ core }: AppProps) {
                         onChange={() => {
                           void handleToggleComplete(todo.id);
                         }}
-                        disabled={busy}
+                        disabled={listCommitBusy}
                         aria-label={
                           todo.completed ? `取消完成「${todo.text}」` : `完成「${todo.text}」`
                         }
@@ -778,7 +564,7 @@ export function App({ core }: AppProps) {
                           canOutdent ? '' : ' todo-action--unavailable'
                         }`}
                         type="button"
-                        onClick={() => void handleOutdent(todo.id)}
+                        onClick={() => void runHierarchyAction('outdent', todo.id)}
                         aria-label={`反缩进待办：${todo.text}`}
                         title={
                           canOutdent
@@ -793,13 +579,9 @@ export function App({ core }: AppProps) {
                           canIndent ? '' : ' todo-action--unavailable'
                         }`}
                         type="button"
-                        onClick={() => void handleIndent(todo.id)}
+                        onClick={() => void runHierarchyAction('indent', todo.id)}
                         aria-label={`缩进待办：${todo.text}`}
-                        title={
-                          canIndent
-                            ? '缩进（Tab）：成为上方相邻同级待办的子待办'
-                            : `已达最大层级（第 ${MAX_TODO_LEVEL} 级），无法继续缩进（Tab）`
-                        }
+                        title={indentTitle}
                       >
                         <IndentIcon />
                       </button>
@@ -808,7 +590,7 @@ export function App({ core }: AppProps) {
                         active={progress?.timer.todoId === todo.id}
                         onWheelSteps={handleTodoWheelSteps}
                         onStartFocus={(id) => {
-                          void handleStartFocus(id);
+                          void focusSession.startFocus(id);
                         }}
                       />
                       <button
@@ -855,7 +637,9 @@ export function App({ core }: AppProps) {
           autoFocus
         />
         <span
-          className={`composer-focus-minutes${inputFocusMinutes === 0 ? ' composer-focus-minutes--countup' : ''}`}
+          className={`composer-focus-minutes${
+            isCountupFocus(inputFocusMinutes) ? ' composer-focus-minutes--countup' : ''
+          }`}
           title="悬浮在输入框上滚动滚轮调整专注时长"
           aria-live="polite"
         >
@@ -866,70 +650,34 @@ export function App({ core }: AppProps) {
           type="submit"
           aria-label="发送"
           title="发送"
-          disabled={busy}
+          disabled={listCommitBusy}
         >
           <EnterIcon />
         </button>
       </form>
       {replaceTargetId !== null && (
-        <div
-          className="confirm-backdrop"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) {
-              handleCancelReplace();
-            }
+        <FocusReplaceDialog
+          timedTodoText={timedTodoText}
+          replaceTargetText={replaceTarget?.text ?? null}
+          onCancel={focusSession.cancelReplace}
+          onConfirm={() => {
+            void focusSession.confirmReplace();
           }}
-        >
-          <div
-            className="confirm-dialog"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="replace-focus-title"
-            aria-describedby="replace-focus-desc"
-          >
-            <h2 id="replace-focus-title">已有进行中的专注计时</h2>
-            <p id="replace-focus-desc">
-              {`当前正在专注${
-                timedTodoText !== null ? `「${timedTodoText}」` : '其他待办'
-              }。是否结束当前计时并开始${
-                replaceTarget !== null ? `「${replaceTarget.text}」` : '新的专注'
-              }？`}
-            </p>
-            <div className="confirm-actions">
-              <button
-                className="todo-action"
-                type="button"
-                onClick={handleCancelReplace}
-                autoFocus
-              >
-                取消
-              </button>
-              <button
-                className="todo-action todo-action--primary"
-                type="button"
-                onClick={() => {
-                  void handleConfirmReplace();
-                }}
-              >
-                结束并开始
-              </button>
-            </div>
-          </div>
-        </div>
+        />
       )}
       {overlayOpen && progress !== null && (
         <FocusOverlay
           progress={progress}
           onPause={() => {
-            void handlePauseFocus();
+            void focusSession.pauseFocus();
           }}
           onResume={() => {
-            void handleResumeFocus();
+            void focusSession.resumeFocus();
           }}
           onEnd={() => {
-            void handleEndFocus();
+            void focusSession.endFocus();
           }}
-          onMinimize={() => setOverlayOpen(false)}
+          onMinimize={focusSession.closeOverlay}
         />
       )}
     </div>
