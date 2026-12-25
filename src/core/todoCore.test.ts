@@ -55,7 +55,26 @@ function savedTodo(overrides: Partial<Todo> & Pick<Todo, 'id' | 'text' | 'order'
   };
 }
 
-function savedState(todos: Todo[]): string {
+function todoFixture(
+  id: string,
+  text: string,
+  parentId: string | null,
+  order: number,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    id,
+    text,
+    parentId,
+    order,
+    completed: false,
+    completedAt: null,
+    focusMinutes: 5,
+    ...overrides,
+  };
+}
+
+function savedState(todos: unknown[]): string {
   return JSON.stringify({
     schemaVersion: 1,
     todos,
@@ -438,6 +457,168 @@ describe('TodoCore', () => {
       ['a2', 'a', 1],
       ['a1', 'a', 0],
     ]);
+  });
+
+  it('edits a 待办 text with trimming, persists it, and restores it on restart', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const added = await core.addTodo('买牛奶', 10);
+    expect(added.ok).toBe(true);
+    if (!added.ok) {
+      return;
+    }
+
+    const savesBefore = storage.saveCount;
+    const result = await core.editTodo(added.todo.id, '  买燕麦奶  ');
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.todo).toMatchObject({
+        id: added.todo.id,
+        text: '买燕麦奶',
+        parentId: null,
+        completed: false,
+        completedAt: null,
+        focusMinutes: 10,
+      });
+    }
+    expect(core.getTodos()[0].text).toBe('买燕麦奶');
+    expect(storage.saveCount).toBe(savesBefore + 1);
+
+    const restarted = await makeCore(new MemoryStorage(storage.snapshot()));
+    expect(restarted.getTodos().map((todo) => [todo.text, todo.focusMinutes])).toEqual([
+      ['买燕麦奶', 10],
+    ]);
+  });
+
+  it('rejects editing a 待办 to blank text and keeps the original text', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const added = await core.addTodo('买牛奶', 5);
+    if (!added.ok) {
+      throw new Error('addTodo failed');
+    }
+    const savesBefore = storage.saveCount;
+
+    for (const blank of ['', '   ', '\t\n ']) {
+      const result = await core.editTodo(added.todo.id, blank);
+      expect(result).toEqual({ ok: false, error: 'EMPTY_TEXT' });
+    }
+
+    expect(core.getTodos().map((todo) => todo.text)).toEqual(['买牛奶']);
+    expect(storage.saveCount).toBe(savesBefore);
+  });
+
+  it('rejects editing a 待办 that does not exist', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    await core.addTodo('买牛奶', 5);
+    const savesBefore = storage.saveCount;
+
+    expect(await core.editTodo('missing', '新文字')).toEqual({
+      ok: false,
+      error: 'TODO_NOT_FOUND',
+    });
+    expect(core.getTodos().map((todo) => todo.text)).toEqual(['买牛奶']);
+    expect(storage.saveCount).toBe(savesBefore);
+  });
+
+  it('deletes a leaf 待办, persists the deletion, and restores it on restart', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const first = await core.addTodo('第一件', 5);
+    const second = await core.addTodo('第二件', 10);
+    if (!first.ok || !second.ok) {
+      throw new Error('addTodo failed');
+    }
+    const savesBefore = storage.saveCount;
+
+    const result = await core.deleteTodo(second.todo.id);
+
+    expect(result).toEqual({ ok: true, deletedIds: [second.todo.id] });
+    expect(core.getTodos().map((todo) => [todo.text, todo.focusMinutes])).toEqual([['第一件', 5]]);
+    expect(storage.saveCount).toBe(savesBefore + 1);
+
+    const restarted = await makeCore(new MemoryStorage(storage.snapshot()));
+    expect(restarted.getTodos().map((todo) => todo.text)).toEqual(['第一件']);
+  });
+
+  it('cascades deletion to every descendant across all levels and keeps other 待办 intact', async () => {
+    const fixture = savedState([
+      todoFixture('a', 'A', null, 0, { focusMinutes: 10 }),
+      todoFixture('a1', 'A1', 'a', 0),
+      todoFixture('a1x', 'A1x', 'a1', 0),
+      todoFixture('a1x1', 'A1x1', 'a1x', 0),
+      todoFixture('a2', 'A2', 'a', 1),
+      todoFixture('b', 'B', null, 1),
+      todoFixture('b1', 'B1', 'b', 0),
+    ]);
+    const storage = new MemoryStorage(fixture);
+    const core = await makeCore(storage);
+    const savesBefore = storage.saveCount;
+
+    const result = await core.deleteTodo('a');
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect([...result.deletedIds].sort()).toEqual(['a', 'a1', 'a1x', 'a1x1', 'a2']);
+    }
+    expect(core.getTodos().map((todo) => todo.id).sort()).toEqual(['b', 'b1']);
+    expect(core.getTodos().find((todo) => todo.id === 'b1')?.parentId).toBe('b');
+    expect(storage.saveCount).toBe(savesBefore + 1);
+
+    const restarted = await makeCore(new MemoryStorage(storage.snapshot()));
+    expect(restarted.getTodos().map((todo) => todo.id).sort()).toEqual(['b', 'b1']);
+  });
+
+  it('rejects deleting a 待办 that does not exist', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    await core.addTodo('买牛奶', 5);
+    const savesBefore = storage.saveCount;
+
+    expect(await core.deleteTodo('missing')).toEqual({ ok: false, error: 'TODO_NOT_FOUND' });
+    expect(core.getTodos().map((todo) => todo.text)).toEqual(['买牛奶']);
+    expect(storage.saveCount).toBe(savesBefore);
+  });
+
+  it('keeps hierarchy, completion state, order and 专注时长 intact when editing a 子待办', async () => {
+    const fixture = savedState([
+      todoFixture('a', '父待办', null, 0),
+      todoFixture('a1', '旧文字', 'a', 2, {
+        completed: true,
+        completedAt: 5_000,
+        focusMinutes: 25,
+      }),
+    ]);
+    const storage = new MemoryStorage(fixture);
+    const core = await makeCore(storage);
+
+    const result = await core.editTodo('a1', '  新文字  ');
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.todo).toEqual({
+        id: 'a1',
+        text: '新文字',
+        parentId: 'a',
+        order: 2,
+        completed: true,
+        completedAt: 5_000,
+        focusMinutes: 25,
+      });
+    }
+
+    const restarted = await makeCore(new MemoryStorage(storage.snapshot()));
+    expect(restarted.getTodos().find((todo) => todo.id === 'a1')).toEqual({
+      id: 'a1',
+      text: '新文字',
+      parentId: 'a',
+      order: 2,
+      completed: true,
+      completedAt: 5_000,
+      focusMinutes: 25,
+    });
   });
 
   it('does not expose internal state through returned snapshots', async () => {
