@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  describeFocusProgress,
   formatFocusClock,
   formatFocusMinutes,
   formatFocusTime,
   focusModeFor,
+  isCountupFocus,
   TodoCore,
 } from './todoCore';
 import type { Clock, Storage } from './ports';
-import type { FocusTimer, Todo } from './types';
+import type { FocusProgress, FocusTimer, Todo } from './types';
 
 class FakeClock implements Clock {
   constructor(private current: number) {}
@@ -65,12 +67,29 @@ function texts(core: TodoCore): string[] {
   return core.getTodos().map((todo) => todo.text);
 }
 
+/** Asserts that the 待办 have strictly increasing `order` keys in the given sequence. */
+function expectOrderKeysAscending(core: TodoCore, orderedIds: string[]): void {
+  const orderById = new Map(core.getTodos().map((todo) => [todo.id, todo.order]));
+  for (let index = 1; index < orderedIds.length; index += 1) {
+    const previous = orderById.get(orderedIds[index - 1]);
+    const current = orderById.get(orderedIds[index]);
+    if (previous === undefined || current === undefined) {
+      throw new Error('待办 missing while checking order keys');
+    }
+    expect(previous).toBeLessThan(current);
+  }
+}
+
+const TODO_DEFAULTS = {
+  parentId: null,
+  completed: false,
+  completedAt: null,
+  focusMinutes: 5,
+} as const;
+
 function savedTodo(overrides: Partial<Todo> & Pick<Todo, 'id' | 'text' | 'order'>): Todo {
   return {
-    parentId: null,
-    completed: false,
-    completedAt: null,
-    focusMinutes: 5,
+    ...TODO_DEFAULTS,
     ...overrides,
   };
 }
@@ -85,11 +104,9 @@ function todoFixture(
   return {
     id,
     text,
-    parentId,
     order,
-    completed: false,
-    completedAt: null,
-    focusMinutes: 5,
+    ...TODO_DEFAULTS,
+    parentId,
     ...overrides,
   };
 }
@@ -101,6 +118,14 @@ function savedState(todos: unknown[], focusTimer: unknown = null): string {
     inputFocusMinutes: 5,
     focusTimer,
   });
+}
+
+function nestedTodoChain(depth: number): unknown[] {
+  const todos: unknown[] = [];
+  for (let level = 1; level <= depth; level += 1) {
+    todos.push(todoFixture(`t${level}`, `第${level}级`, level === 1 ? null : `t${level - 1}`, 0));
+  }
+  return todos;
 }
 
 async function addTopLevelTodos(core: TodoCore, labels: string[]): Promise<Todo[]> {
@@ -403,8 +428,7 @@ describe('TodoCore', () => {
     await core.toggleComplete(c.id, 4_000);
 
     expect(texts(core)).toEqual(['A', 'D', 'B', 'C']);
-    const orderNumbers = core.getTodos().map((todo) => todo.order);
-    expect(orderNumbers).toEqual([0, 3, 1, 2]);
+    expectOrderKeysAscending(core, [a.id, b.id, c.id, d.id]);
     expect(b.id).toBeTruthy();
   });
 
@@ -509,12 +533,14 @@ describe('TodoCore', () => {
     const restarted = await makeCore(new MemoryStorage(initial.snapshot()));
 
     expect(texts(restarted)).toEqual(['父B', '父A', '子A2', '子A1']);
-    expect(restarted.getTodos().map((todo) => [todo.id, todo.parentId, todo.order])).toEqual([
-      ['b', null, 1],
-      ['a', null, 0],
-      ['a2', 'a', 1],
-      ['a1', 'a', 0],
+    expect(restarted.getTodos().map((todo) => [todo.id, todo.parentId])).toEqual([
+      ['b', null],
+      ['a', null],
+      ['a2', 'a'],
+      ['a1', 'a'],
     ]);
+    expectOrderKeysAscending(restarted, ['a', 'b']);
+    expectOrderKeysAscending(restarted, ['a1', 'a2']);
   });
 
   it('edits a 待办 text with trimming, persists it, and restores it on restart', async () => {
@@ -697,6 +723,9 @@ describe('专注时长', () => {
     expect(focusModeFor(0)).toBe('countup');
     expect(focusModeFor(5)).toBe('countdown');
     expect(focusModeFor(120)).toBe('countdown');
+    expect(isCountupFocus(0)).toBe(true);
+    expect(isCountupFocus(5)).toBe(false);
+    expect(isCountupFocus(120)).toBe(false);
   });
 
   it('shows 正计时 for 0 and "N 分钟" for a positive 专注时长', () => {
@@ -1549,6 +1578,59 @@ describe('专注计时', () => {
     expect(formatFocusTime({ remainingMs: null, elapsedMs: 3_661_000 })).toBe('1:01:01');
   });
 
+  it('describes active focus progress for the 专注界面 and 计时条', () => {
+    const todo = savedTodo({ id: 't1', text: '写周报', order: 0, focusMinutes: 5 });
+    const countdown: FocusProgress = {
+      timer: {
+        todoId: 't1',
+        mode: 'countdown',
+        targetMinutes: 5,
+        startedAt: 10_000,
+        pausedAt: null,
+        pausedTotalMs: 0,
+      },
+      todo,
+      elapsedMs: 60_000,
+      remainingMs: 240_000,
+      overdue: false,
+    };
+
+    expect(describeFocusProgress(countdown)).toEqual({
+      paused: false,
+      isCountdown: true,
+      modeText: '倒计时',
+      timeCaption: '剩余时间',
+      timeShortLabel: '剩余',
+      timeText: '04:00',
+      todoText: '写周报',
+    });
+
+    const pausedCountup: FocusProgress = {
+      timer: {
+        todoId: 't1',
+        mode: 'countup',
+        targetMinutes: 0,
+        startedAt: 10_000,
+        pausedAt: 25_000,
+        pausedTotalMs: 0,
+      },
+      todo: null,
+      elapsedMs: 15_000,
+      remainingMs: null,
+      overdue: false,
+    };
+
+    expect(describeFocusProgress(pausedCountup)).toEqual({
+      paused: true,
+      isCountdown: false,
+      modeText: '正计时',
+      timeCaption: '已用时间',
+      timeShortLabel: '已用',
+      timeText: '00:15',
+      todoText: '已删除的待办',
+    });
+  });
+
   it('clears the 专注计时 when its 待办 is deleted and leaves it running when another 待办 is deleted', async () => {
     const clock = new FakeClock(1_000);
     const storage = new MemoryStorage(
@@ -1646,7 +1728,7 @@ describe('层级', () => {
     expect(appendResult.ok).toBe(true);
     const childrenOfB = core.getTodos().filter((todo) => todo.parentId === b.id);
     expect(childrenOfB.map((todo) => todo.id)).toEqual([c.id, d.id]);
-    expect(childrenOfB.map((todo) => todo.order)).toEqual([0, 1]);
+    expectOrderKeysAscending(core, [c.id, d.id]);
   });
 
   it('rejects indenting a 待办 with no preceding 同级 sibling and does not save', async () => {
@@ -1906,6 +1988,82 @@ describe('层级', () => {
     expect(storage.saveCount).toBe(savesBefore);
   });
 
+  it('reports indent availability from order-based previous sibling and 层级', async () => {
+    const core = await makeCore(new MemoryStorage());
+    const [a, b, c] = await addTopLevelTodos(core, ['A', 'B', 'C']);
+
+    expect(core.getHierarchyStates()).toEqual({
+      [a.id]: { level: 1, canIndent: false, canOutdent: false, indentBlockedBy: 'NO_PREVIOUS_SIBLING' },
+      [b.id]: { level: 1, canIndent: true, canOutdent: false, indentBlockedBy: null },
+      [c.id]: { level: 1, canIndent: true, canOutdent: false, indentBlockedBy: null },
+    });
+
+    // C becomes B's first 子待办, so it has no preceding sibling to indent under.
+    await core.indent(c.id);
+    // B is 已完成 and displayed first, yet A is still its preceding sibling by order.
+    await core.toggleComplete(b.id, 2_000);
+    expect(texts(core)).toEqual(['B', 'C', 'A']);
+
+    expect(core.getHierarchyStates()).toEqual({
+      [a.id]: { level: 1, canIndent: false, canOutdent: false, indentBlockedBy: 'NO_PREVIOUS_SIBLING' },
+      [b.id]: { level: 1, canIndent: true, canOutdent: false, indentBlockedBy: null },
+      [c.id]: { level: 2, canIndent: false, canOutdent: true, indentBlockedBy: 'NO_PREVIOUS_SIBLING' },
+    });
+  });
+
+  it('reports MAX_LEVEL_REACHED when the new parent or descendants would exceed level 7', async () => {
+    const depthCore = await makeCore(new MemoryStorage());
+    const { children } = await setupSixthLevelSiblings(depthCore, ['甲', '乙', '丙']);
+    const [childA, childB, childC] = children;
+
+    expect(depthCore.getHierarchyStates()[childA.id]).toMatchObject({
+      level: 6,
+      canIndent: false,
+      canOutdent: true,
+      indentBlockedBy: 'NO_PREVIOUS_SIBLING',
+    });
+    expect(depthCore.getHierarchyStates()[childB.id]).toMatchObject({
+      level: 6,
+      canIndent: true,
+      canOutdent: true,
+      indentBlockedBy: null,
+    });
+
+    // Deepening C under B would push C to level 8 if B were indented again.
+    await depthCore.indent(childC.id);
+    expect(depthCore.getHierarchyStates()[childB.id]).toMatchObject({
+      level: 6,
+      canIndent: false,
+      canOutdent: true,
+      indentBlockedBy: 'MAX_LEVEL_REACHED',
+    });
+    expect(depthCore.getHierarchyStates()[childC.id]).toMatchObject({
+      level: 7,
+      canIndent: false,
+      canOutdent: true,
+      indentBlockedBy: 'NO_PREVIOUS_SIBLING',
+    });
+
+    const levelCore = await makeCore(new MemoryStorage());
+    const lifted = await setupSixthLevelSiblings(levelCore, ['甲', '乙']);
+    const [liftA, liftB] = lifted.children;
+    expect((await levelCore.indent(lifted.second.id)).ok).toBe(true);
+
+    const states = levelCore.getHierarchyStates();
+    expect(states[liftA.id]).toMatchObject({
+      level: 7,
+      canIndent: false,
+      canOutdent: true,
+      indentBlockedBy: 'NO_PREVIOUS_SIBLING',
+    });
+    expect(states[liftB.id]).toMatchObject({
+      level: 7,
+      canIndent: false,
+      canOutdent: true,
+      indentBlockedBy: 'MAX_LEVEL_REACHED',
+    });
+  });
+
   it('places an outdented 待办 right after its former parent even when sibling order keys tie', async () => {
     const core = await makeCore(
       new MemoryStorage(
@@ -2091,6 +2249,84 @@ describe('持久化与恢复', () => {
         expect(storage.snapshot()).toBeNull();
         expect(storage.saveCount).toBe(0);
       }
+    });
+
+    it('backs up semantically corrupted data as .corrupt and starts with an empty state', async () => {
+      const semanticRecords = [
+        // duplicate id
+        savedState([
+          savedTodo({ id: 'a', text: '一', order: 0 }),
+          savedTodo({ id: 'a', text: '二', order: 1 }),
+        ]),
+        // parentId pointing to a missing 待办
+        savedState([
+          savedTodo({ id: 'a', text: 'A', order: 0 }),
+          savedTodo({ id: 'b', text: 'B', parentId: 'missing', order: 0 }),
+        ]),
+        // self-parent
+        savedState([savedTodo({ id: 'a', text: 'A', parentId: 'a', order: 0 })]),
+        // parent cycle a -> b -> a
+        savedState([
+          savedTodo({ id: 'a', text: 'A', parentId: 'b', order: 0 }),
+          savedTodo({ id: 'b', text: 'B', parentId: 'a', order: 0 }),
+        ]),
+        // three-node cycle a -> b -> c -> a
+        savedState([
+          savedTodo({ id: 'a', text: 'A', parentId: 'c', order: 0 }),
+          savedTodo({ id: 'b', text: 'B', parentId: 'a', order: 0 }),
+          savedTodo({ id: 'c', text: 'C', parentId: 'b', order: 0 }),
+        ]),
+        // 层级 deeper than 7
+        savedState(nestedTodoChain(8)),
+        // completed without completedAt
+        savedState([
+          savedTodo({ id: 'a', text: 'A', order: 0, completed: true, completedAt: null }),
+        ]),
+        // uncompleted with completedAt
+        savedState([
+          savedTodo({ id: 'a', text: 'A', order: 0, completed: false, completedAt: 1_000 }),
+        ]),
+        // focusTimer pointing to a missing 待办
+        savedState([savedTodo({ id: 'a', text: 'A', order: 0 })], {
+          todoId: 'missing',
+          mode: 'countdown',
+          targetMinutes: 5,
+          startedAt: 1_000,
+          pausedAt: null,
+          pausedTotalMs: 0,
+        }),
+      ];
+
+      for (const raw of semanticRecords) {
+        const storage = new MemoryStorage(raw);
+
+        const core = await makeCore(storage, new FakeClock(2_000));
+
+        expect(core.getState()).toEqual(emptyState);
+        expect(storage.corruptBackups).toEqual([raw]);
+        expect(storage.snapshot()).toBeNull();
+        expect(storage.saveCount).toBe(0);
+      }
+    });
+
+    it('loads a valid state with a 7-level chain and a timer on an existing 待办', async () => {
+      const todos = nestedTodoChain(7);
+      const timer: FocusTimer = {
+        todoId: 't7',
+        mode: 'countdown',
+        targetMinutes: 5,
+        startedAt: 1_000,
+        pausedAt: null,
+        pausedTotalMs: 0,
+      };
+      const storage = new MemoryStorage(savedState(todos, timer));
+
+      const core = await makeCore(storage, new FakeClock(2_000));
+
+      expect(core.getState().todos).toHaveLength(7);
+      expect(core.getLevel('t7')).toBe(7);
+      expect(core.getState().focusTimer).toEqual(timer);
+      expect(storage.corruptBackups).toEqual([]);
     });
 
     it('starts with an empty state even when backing up a corrupt data file fails', async () => {

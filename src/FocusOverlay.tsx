@@ -1,4 +1,4 @@
-import { formatFocusTime, type FocusProgress } from './core/todoCore';
+import { describeFocusProgress, type FocusProgress } from './core/todoCore';
 
 interface FocusOverlayProps {
   progress: FocusProgress;
@@ -16,12 +16,7 @@ export function FocusOverlay({
   onEnd,
   onMinimize,
 }: FocusOverlayProps) {
-  const paused = progress.timer.pausedAt !== null;
-  const isCountdown = progress.timer.mode === 'countdown';
-  const timeText = formatFocusTime(progress);
-  const todoText = progress.todo?.text ?? '已删除的待办';
-  const modeText = isCountdown ? '倒计时' : '正计时';
-  const caption = isCountdown ? '剩余时间' : '已用时间';
+  const { paused, modeText, timeCaption, timeText, todoText } = describeFocusProgress(progress);
 
   return (
     <div className="focus-overlay" role="dialog" aria-modal="true" aria-label="专注界面">
@@ -39,8 +34,8 @@ export function FocusOverlay({
           {paused ? ' · 已暂停' : ''}
         </p>
         <h1 className="focus-overlay-todo">{todoText}</h1>
-        <p className="focus-overlay-caption">{caption}</p>
-        <div className="focus-overlay-time" aria-label={`${caption} ${timeText}`}>
+        <p className="focus-overlay-caption">{timeCaption}</p>
+        <div className="focus-overlay-time" aria-label={`${timeCaption} ${timeText}`}>
           {timeText}
         </div>
         <div className="focus-overlay-controls">
