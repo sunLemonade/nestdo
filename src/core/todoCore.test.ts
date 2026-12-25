@@ -89,6 +89,44 @@ function savedState(todos: unknown[]): string {
   });
 }
 
+async function addTopLevelTodos(core: TodoCore, labels: string[]): Promise<Todo[]> {
+  const added: Todo[] = [];
+  for (const label of labels) {
+    const result = await core.addTodo(label, 5);
+    if (!result.ok) {
+      throw new Error(`addTodo failed: ${label}`);
+    }
+    added.push(result.todo);
+  }
+  return added;
+}
+
+/**
+ * Builds 父 at level 5 with the given children at level 6:
+ * 一, 二, 三, 四, 五, 父, ...子待办, then indents the children under 父 and
+ * lifts 父 and 五/四/三 up the chain. 二 stays 顶层 so indenting it one more
+ * time pushes 父 to level 6 and the children to level 7.
+ */
+async function setupSixthLevelSiblings(core: TodoCore, childLabels: string[]) {
+  const [first, second, third, fourth, fifth, parent, ...children] = await addTopLevelTodos(
+    core,
+    ['一', '二', '三', '四', '五', '父', ...childLabels],
+  );
+  for (const child of children) {
+    const result = await core.indent(child.id);
+    if (!result.ok) {
+      throw new Error(`indent failed: ${result.error}`);
+    }
+  }
+  for (const id of [parent.id, fifth.id, fourth.id, third.id]) {
+    const result = await core.indent(id);
+    if (!result.ok) {
+      throw new Error(`indent failed: ${result.error}`);
+    }
+  }
+  return { first, second, third, fourth, fifth, parent, children };
+}
+
 describe('TodoCore', () => {
   it('starts with an empty state when no saved data exists', async () => {
     const storage = new MemoryStorage();
@@ -1556,5 +1594,431 @@ describe('专注计时', () => {
       ok: true,
       todo: { ...added.todo, focusMinutes: 30 },
     });
+  });
+});
+
+describe('层级', () => {
+  it('indents a 待办 under the 同级 sibling immediately before it by order, appending it as the last 子待办', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const [a, b, c, d] = await addTopLevelTodos(core, ['A', 'B', 'C', 'D']);
+    const savesBefore = storage.saveCount;
+
+    const result = await core.indent(c.id);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.todo).toMatchObject({
+        id: c.id,
+        text: 'C',
+        parentId: b.id,
+        completed: false,
+        completedAt: null,
+        focusMinutes: 5,
+      });
+    }
+    expect(core.getTodos().map((todo) => [todo.id, todo.parentId])).toEqual([
+      [a.id, null],
+      [b.id, null],
+      [c.id, b.id],
+      [d.id, null],
+    ]);
+    expect(storage.saveCount).toBe(savesBefore + 1);
+    expect(JSON.parse(storage.snapshot() as string)).toEqual(core.getState());
+
+    // D's preceding 同级 sibling is now B (C moved under B), so D is appended after C.
+    const appendResult = await core.indent(d.id);
+
+    expect(appendResult.ok).toBe(true);
+    const childrenOfB = core.getTodos().filter((todo) => todo.parentId === b.id);
+    expect(childrenOfB.map((todo) => todo.id)).toEqual([c.id, d.id]);
+    expect(childrenOfB.map((todo) => todo.order)).toEqual([0, 1]);
+  });
+
+  it('rejects indenting a 待办 with no preceding 同级 sibling and does not save', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const [a, b] = await addTopLevelTodos(core, ['A', 'B']);
+    const stateBefore = core.getState();
+    const savesBefore = storage.saveCount;
+
+    expect(await core.indent(a.id)).toEqual({ ok: false, error: 'NO_PREVIOUS_SIBLING' });
+    expect(core.getState()).toEqual(stateBefore);
+    expect(storage.saveCount).toBe(savesBefore);
+
+    // The first 子待办 among its siblings cannot be indented either.
+    expect((await core.indent(b.id)).ok).toBe(true);
+    const stateAfterFirstIndent = core.getState();
+    const savesAfterFirstIndent = storage.saveCount;
+
+    expect(await core.indent(b.id)).toEqual({ ok: false, error: 'NO_PREVIOUS_SIBLING' });
+    expect(core.getState()).toEqual(stateAfterFirstIndent);
+    expect(storage.saveCount).toBe(savesAfterFirstIndent);
+  });
+
+  it('picks the preceding sibling by order regardless of completion and keeps the 已完成 state of an indented 待办', async () => {
+    const core = await makeCore(new MemoryStorage());
+    const [, b, c] = await addTopLevelTodos(core, ['A', 'B', 'C']);
+    await core.toggleComplete(b.id, 2_000);
+    expect(texts(core)).toEqual(['B', 'A', 'C']);
+
+    const result = await core.indent(c.id);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.todo.parentId).toBe(b.id);
+    }
+    expect(core.getTodos().find((todo) => todo.id === c.id)?.parentId).toBe(b.id);
+    expect(texts(core)).toEqual(['B', 'C', 'A']);
+
+    const otherCore = await makeCore(new MemoryStorage());
+    const [x, y] = await addTopLevelTodos(otherCore, ['X', 'Y']);
+    await otherCore.toggleComplete(y.id, 3_000);
+
+    const completedResult = await otherCore.indent(y.id);
+
+    expect(completedResult.ok).toBe(true);
+    if (completedResult.ok) {
+      expect(completedResult.todo).toMatchObject({
+        id: y.id,
+        parentId: x.id,
+        completed: true,
+        completedAt: 3_000,
+      });
+    }
+    expect(texts(otherCore)).toEqual(['X', 'Y']);
+  });
+
+  it('derives 层级 from the parent chain, with 顶层待办 at level 1', async () => {
+    const fixture = savedState([
+      todoFixture('a', 'A', null, 0),
+      todoFixture('a1', 'A1', 'a', 0),
+      todoFixture('a1x', 'A1x', 'a1', 0),
+      todoFixture('b', 'B', null, 1),
+      todoFixture('b1', 'B1', 'b', 0),
+    ]);
+    const core = await makeCore(new MemoryStorage(fixture));
+
+    expect(core.getLevel('a')).toBe(1);
+    expect(core.getLevel('a1')).toBe(2);
+    expect(core.getLevel('a1x')).toBe(3);
+    expect(core.getLevel('b')).toBe(1);
+    expect(core.getLevel('b1')).toBe(2);
+    expect(core.getLevel('missing')).toBeNull();
+    expect(core.getLevels()).toEqual({ a: 1, a1: 2, a1x: 3, b: 1, b1: 2 });
+  });
+
+  it('allows a level-6 待办 to indent to level 7', async () => {
+    const core = await makeCore(new MemoryStorage());
+    const { first, parent, children } = await setupSixthLevelSiblings(core, ['甲', '乙']);
+    const [childA, childB] = children;
+    expect(core.getLevel(first.id)).toBe(1);
+    expect(core.getLevel(parent.id)).toBe(5);
+    expect(core.getLevel(childA.id)).toBe(6);
+    expect(core.getLevel(childB.id)).toBe(6);
+
+    const result = await core.indent(childB.id);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.todo.parentId).toBe(childA.id);
+    }
+    expect(core.getLevel(childA.id)).toBe(6);
+    expect(core.getLevel(childB.id)).toBe(7);
+    expect(core.getLevel(parent.id)).toBe(5);
+  });
+
+  it('rejects indenting past level 7 and leaves state untouched', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const { first, second, parent, children } = await setupSixthLevelSiblings(core, ['甲', '乙']);
+    const [childA, childB] = children;
+
+    const lift = await core.indent(second.id);
+    expect(lift.ok).toBe(true);
+    expect(core.getLevel(first.id)).toBe(1);
+    expect(core.getLevel(parent.id)).toBe(6);
+    expect(core.getLevel(childA.id)).toBe(7);
+    expect(core.getLevel(childB.id)).toBe(7);
+
+    const stateBefore = core.getState();
+    const savesBefore = storage.saveCount;
+    const result = await core.indent(childB.id);
+
+    expect(result).toEqual({ ok: false, error: 'MAX_LEVEL_REACHED' });
+    expect(core.getState()).toEqual(stateBefore);
+    expect(storage.saveCount).toBe(savesBefore);
+  });
+
+  it('rejects indenting a 待办 whose 子待办 would exceed level 7', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const { parent, children } = await setupSixthLevelSiblings(core, ['甲', '乙', '丙']);
+    const [childA, childB, childC] = children;
+    expect(core.getLevel(childA.id)).toBe(6);
+    expect(core.getLevel(childB.id)).toBe(6);
+    expect(core.getLevel(childC.id)).toBe(6);
+
+    const deep = await core.indent(childC.id);
+    expect(deep.ok).toBe(true);
+    expect(core.getLevel(childB.id)).toBe(6);
+    expect(core.getLevel(childC.id)).toBe(7);
+
+    const stateBefore = core.getState();
+    const savesBefore = storage.saveCount;
+    const result = await core.indent(childB.id);
+
+    expect(result).toEqual({ ok: false, error: 'MAX_LEVEL_REACHED' });
+    expect(core.getState()).toEqual(stateBefore);
+    expect(storage.saveCount).toBe(savesBefore);
+    expect(core.getTodos().find((todo) => todo.id === childB.id)?.parentId).toBe(parent.id);
+    expect(core.getTodos().find((todo) => todo.id === childC.id)?.parentId).toBe(childB.id);
+  });
+
+  it('outdents a 子待办 to the 同级 position immediately after its former parent', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const [a, b, c, d] = await addTopLevelTodos(core, ['A', 'B', 'C', 'D']);
+    await core.indent(b.id);
+    await core.indent(c.id);
+    expect(core.getLevel(b.id)).toBe(2);
+    expect(core.getLevel(c.id)).toBe(2);
+    expect(texts(core)).toEqual(['A', 'B', 'C', 'D']);
+    const savesBefore = storage.saveCount;
+
+    const result = await core.outdent(c.id);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.todo).toMatchObject({
+        id: c.id,
+        text: 'C',
+        parentId: null,
+        completed: false,
+        focusMinutes: 5,
+      });
+    }
+    const after = core.getTodos();
+    const aAfter = after.find((todo) => todo.id === a.id);
+    const bAfter = after.find((todo) => todo.id === b.id);
+    const cAfter = after.find((todo) => todo.id === c.id);
+    const dAfter = after.find((todo) => todo.id === d.id);
+    if (!aAfter || !bAfter || !cAfter || !dAfter) {
+      throw new Error('待办 missing after outdent');
+    }
+    expect(bAfter.parentId).toBe(a.id);
+    expect(cAfter.parentId).toBeNull();
+    expect(dAfter.parentId).toBeNull();
+    expect(core.getLevel(b.id)).toBe(2);
+    expect(core.getLevel(c.id)).toBe(1);
+    expect(aAfter.order).toBeLessThan(cAfter.order);
+    expect(cAfter.order).toBeLessThan(dAfter.order);
+    expect(texts(core)).toEqual(['A', 'B', 'C', 'D']);
+    expect(storage.saveCount).toBe(savesBefore + 1);
+    expect(JSON.parse(storage.snapshot() as string)).toEqual(core.getState());
+
+    // Outdenting B now places it between A and C.
+    const second = await core.outdent(b.id);
+
+    expect(second.ok).toBe(true);
+    const afterSecond = core.getTodos();
+    const aOrder = afterSecond.find((todo) => todo.id === a.id)?.order;
+    const bOrder = afterSecond.find((todo) => todo.id === b.id)?.order;
+    const cOrder = afterSecond.find((todo) => todo.id === c.id)?.order;
+    if (aOrder === undefined || bOrder === undefined || cOrder === undefined) {
+      throw new Error('待办 missing after second outdent');
+    }
+    expect(aOrder).toBeLessThan(bOrder);
+    expect(bOrder).toBeLessThan(cOrder);
+    expect(afterSecond.find((todo) => todo.id === b.id)?.parentId).toBeNull();
+    expect(texts(core)).toEqual(['A', 'B', 'C', 'D']);
+  });
+
+  it('appends an outdented 待办 after its former parent when the parent has no later 同级 sibling', async () => {
+    const core = await makeCore(new MemoryStorage());
+    const [a, b] = await addTopLevelTodos(core, ['A', 'B']);
+    await core.indent(b.id);
+
+    const result = await core.outdent(b.id);
+
+    expect(result.ok).toBe(true);
+    const aAfter = core.getTodos().find((todo) => todo.id === a.id);
+    const bAfter = core.getTodos().find((todo) => todo.id === b.id);
+    if (!aAfter || !bAfter) {
+      throw new Error('待办 missing after outdent');
+    }
+    expect(bAfter.parentId).toBeNull();
+    expect(bAfter.order).toBeGreaterThan(aAfter.order);
+    expect(core.getLevel(b.id)).toBe(1);
+    expect(texts(core)).toEqual(['A', 'B']);
+  });
+
+  it('outdents a 待办 together with its 子待办 and lowers their 层级', async () => {
+    const core = await makeCore(new MemoryStorage());
+    const [a, b, c] = await addTopLevelTodos(core, ['A', 'B', 'C']);
+    await core.indent(c.id);
+    await core.indent(b.id);
+    expect(core.getLevel(b.id)).toBe(2);
+    expect(core.getLevel(c.id)).toBe(3);
+
+    const result = await core.outdent(b.id);
+
+    expect(result.ok).toBe(true);
+    const bAfter = core.getTodos().find((todo) => todo.id === b.id);
+    const cAfter = core.getTodos().find((todo) => todo.id === c.id);
+    const aAfter = core.getTodos().find((todo) => todo.id === a.id);
+    if (!aAfter || !bAfter || !cAfter) {
+      throw new Error('待办 missing after outdent');
+    }
+    expect(bAfter.parentId).toBeNull();
+    expect(cAfter.parentId).toBe(b.id);
+    expect(core.getLevel(b.id)).toBe(1);
+    expect(core.getLevel(c.id)).toBe(2);
+    expect(aAfter.parentId).toBeNull();
+    expect(texts(core)).toEqual(['A', 'B', 'C']);
+  });
+
+  it('rejects outdenting a 顶层待办 and rejects indent/outdent for missing 待办 without saving', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const [a] = await addTopLevelTodos(core, ['A']);
+    const stateBefore = core.getState();
+    const savesBefore = storage.saveCount;
+
+    expect(await core.outdent(a.id)).toEqual({ ok: false, error: 'ALREADY_TOP_LEVEL' });
+    expect(await core.outdent('missing')).toEqual({ ok: false, error: 'TODO_NOT_FOUND' });
+    expect(await core.indent('missing')).toEqual({ ok: false, error: 'TODO_NOT_FOUND' });
+    expect(core.getState()).toEqual(stateBefore);
+    expect(storage.saveCount).toBe(savesBefore);
+  });
+
+  it('places an outdented 待办 right after its former parent even when sibling order keys tie', async () => {
+    const core = await makeCore(
+      new MemoryStorage(
+        savedState([
+          todoFixture('a', 'A', null, 0),
+          todoFixture('a1', 'A1', 'a', 0),
+          todoFixture('b', 'B', null, 0),
+        ]),
+      ),
+    );
+
+    const result = await core.outdent('a1');
+
+    expect(result.ok).toBe(true);
+    expect(texts(core)).toEqual(['A', 'A1', 'B']);
+    const topLevelOrders = core
+      .getTodos()
+      .filter((todo) => todo.parentId === null)
+      .map((todo) => todo.order);
+    expect(topLevelOrders[0]).toBeLessThan(topLevelOrders[1]);
+    expect(topLevelOrders[1]).toBeLessThan(topLevelOrders[2]);
+  });
+
+  it('keeps 已完成 first and restores original position within nested 同级 groups created by hierarchy changes', async () => {
+    const core = await makeCore(new MemoryStorage());
+    const [p, a, b, c, q] = await addTopLevelTodos(core, ['P', 'A', 'B', 'C', 'Q']);
+    await core.indent(a.id);
+    await core.indent(b.id);
+    await core.indent(c.id);
+    expect(texts(core)).toEqual(['P', 'A', 'B', 'C', 'Q']);
+    expect(core.getLevel(a.id)).toBe(2);
+
+    await core.toggleComplete(b.id, 2_000);
+    expect(texts(core)).toEqual(['P', 'B', 'A', 'C', 'Q']);
+
+    await core.toggleComplete(a.id, 3_000);
+    expect(texts(core)).toEqual(['P', 'A', 'B', 'C', 'Q']);
+
+    await core.toggleComplete(b.id, 4_000);
+    expect(texts(core)).toEqual(['P', 'A', 'B', 'C', 'Q']);
+
+    await core.toggleComplete(c.id, 5_000);
+    expect(texts(core)).toEqual(['P', 'C', 'A', 'B', 'Q']);
+
+    await core.toggleComplete(a.id, 6_000);
+    expect(texts(core)).toEqual(['P', 'C', 'A', 'B', 'Q']);
+
+    await core.toggleComplete(q.id, 1_000);
+    expect(texts(core)).toEqual(['Q', 'P', 'C', 'A', 'B']);
+
+    await core.toggleComplete(p.id, 7_000);
+    expect(core.getTodos().filter((todo) => todo.parentId === p.id).map((todo) => todo.id)).toEqual([
+      c.id,
+      a.id,
+      b.id,
+    ]);
+    expect(texts(core)).toEqual(['P', 'C', 'A', 'B', 'Q']);
+
+    await core.toggleComplete(p.id, 8_000);
+    expect(texts(core)).toEqual(['Q', 'P', 'C', 'A', 'B']);
+  });
+
+  it('keeps an independent focusMinutes on a 子待办 and persists it across restart', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const [parent, child] = await addTopLevelTodos(core, ['父', '子']);
+    await core.indent(child.id);
+
+    const adjusted = await core.adjustTodoFocusMinutes(child.id, 4);
+
+    expect(adjusted.ok).toBe(true);
+    if (adjusted.ok) {
+      expect(adjusted.todo.focusMinutes).toBe(25);
+    }
+    expect(core.getTodos().find((todo) => todo.id === parent.id)?.focusMinutes).toBe(5);
+    expect(core.getState().inputFocusMinutes).toBe(5);
+    expect(core.getLevel(child.id)).toBe(2);
+
+    const restarted = await makeCore(new MemoryStorage(storage.snapshot()));
+    const restartedChild = restarted.getTodos().find((todo) => todo.id === child.id);
+
+    expect(restartedChild).toMatchObject({
+      parentId: parent.id,
+      focusMinutes: 25,
+    });
+    expect(restarted.getLevel(child.id)).toBe(2);
+  });
+
+  it('persists 层级, sibling order and order keys through a restart after indent and outdent', async () => {
+    const storage = new MemoryStorage();
+    const core = await makeCore(storage);
+    const [p, a, b, c, q] = await addTopLevelTodos(core, ['P', 'A', 'B', 'C', 'Q']);
+    await core.indent(a.id);
+    await core.indent(b.id);
+    await core.indent(c.id);
+    await core.outdent(c.id);
+    await core.adjustTodoFocusMinutes(a.id, 1);
+    expect(core.getLevel(a.id)).toBe(2);
+    expect(core.getLevel(b.id)).toBe(2);
+    expect(core.getLevel(c.id)).toBe(1);
+    expect(texts(core)).toEqual(['P', 'A', 'B', 'C', 'Q']);
+    const stateBefore = core.getState();
+    const todosBefore = core.getTodos();
+    const levelsBefore = core.getLevels();
+    const cOrderBefore = todosBefore.find((todo) => todo.id === c.id)?.order;
+
+    const restarted = await makeCore(new MemoryStorage(storage.snapshot()));
+
+    expect(restarted.getState()).toEqual(stateBefore);
+    expect(restarted.getTodos()).toEqual(todosBefore);
+    expect(restarted.getLevels()).toEqual(levelsBefore);
+    expect(texts(restarted)).toEqual(['P', 'A', 'B', 'C', 'Q']);
+    expect(restarted.getTodos().find((todo) => todo.id === c.id)?.order).toBe(cOrderBefore);
+    const pOrder = restarted.getTodos().find((todo) => todo.id === p.id)?.order;
+    const cOrder = restarted.getTodos().find((todo) => todo.id === c.id)?.order;
+    const qOrder = restarted.getTodos().find((todo) => todo.id === q.id)?.order;
+    if (pOrder === undefined || cOrder === undefined || qOrder === undefined) {
+      throw new Error('待办 missing after restart');
+    }
+    expect(pOrder).toBeLessThan(cOrder);
+    expect(cOrder).toBeLessThan(qOrder);
+
+    const out = await restarted.outdent(a.id);
+
+    expect(out.ok).toBe(true);
+    expect(restarted.getLevel(a.id)).toBe(1);
+    expect(restarted.getTodos().find((todo) => todo.id === a.id)?.parentId).toBeNull();
+    expect(texts(restarted)).toEqual(['P', 'B', 'A', 'C', 'Q']);
   });
 });
