@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "jw-todo",
-  "version": "0.1.0",
-  "identifier": "com.jwtodo.app",
+  "productName": "Nestdo",
+  "version": "1.0.0",
+  "identifier": "com.nestdo.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -13,11 +13,11 @@
     "windows": [
       {
         "label": "main",
-        "title": "jw-todo",
-        "width": 460,
-        "height": 720,
-        "minWidth": 320,
-        "minHeight": 420,
+        "title": "Nestdo",
+        "width": 1080,
+        "height": 740,
+        "minWidth": 720,
+        "minHeight": 520,
         "resizable": true,
         "center": true
       }
@@ -29,6 +29,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Productivity",
+    "shortDescription": "Local-first todo & focus app",
+    "longDescription": "Nestdo is a local-first todo and focus timer app with nested tasks, projects, tags, due dates, reminders, recurring tasks and statistics. Your data stays on your device.",
+    "copyright": "Copyright © 2026 sunLemonade",
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -36,5 +41,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQyOENERjBFNTUxMjAzRTMKUldUakF4SlZEdCtNUWxsYzJTc09BYlIxdTYxWXVBQTJxNXVobG1FeXhaVHdTdFNwQ2JybVgzN0IK",
+      "endpoints": [
+        "https://github.com/sunLemonade/nestdo/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

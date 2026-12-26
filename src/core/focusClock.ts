@@ -73,7 +73,10 @@ export function computeFocusProgress(
   const elapsedMs = Math.max(0, effectiveNow - timer.startedAt - timer.pausedTotalMs);
   const todo = todos.find((item) => item.id === timer.todoId) ?? null;
   const timerCopy: FocusTimer = { ...timer };
-  const todoCopy = todo === null ? null : { ...todo };
+  const todoCopy =
+    todo === null
+      ? null
+      : { ...todo, tagIds: [...todo.tagIds], recurrence: todo.recurrence === null ? null : { ...todo.recurrence } };
   if (focusModeFor(timer.targetMinutes) === 'countdown') {
     const targetMs = timer.targetMinutes * 60_000;
     const rawRemainingMs = targetMs - elapsedMs;

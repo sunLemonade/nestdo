@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest an idea or improvement for Nestdo
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nestdo is intentionally **local-first**: no accounts, no cloud sync, no telemetry. Feature requests that require a server are usually out of scope, but local workflows that fit the app are very welcome.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe your workflow and where Nestdo gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would you like it to work?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional — other apps or workarounds you have tried.
+    validations:
+      required: false

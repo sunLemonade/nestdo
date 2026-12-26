@@ -15,9 +15,10 @@ async function bootstrap() {
 }
 
 bootstrap().catch((error: unknown) => {
-  console.error('启动 jw-todo 失败', error);
+  console.error('Failed to start Nestdo', error);
   const root = document.getElementById('root');
   if (root) {
-    root.textContent = '启动失败，请重新打开应用。';
+    const isZh = navigator.language.toLowerCase().startsWith('zh');
+    root.textContent = isZh ? '启动失败，请重新打开应用。' : 'Failed to start. Please reopen the app.';
   }
 });

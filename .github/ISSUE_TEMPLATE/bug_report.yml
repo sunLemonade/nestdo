@@ -1,0 +1,55 @@
+name: Bug report
+description: Report something that is broken or behaves unexpectedly
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping make Nestdo better! Please search existing issues first.
+        For security problems, do **not** open a public issue — see [SECURITY.md](https://github.com/sunLemonade/nestdo/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Nestdo version
+      description: Shown in Settings → About, or the release tag.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where did it happen?
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+        - Web demo (browser)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Screenshots or logs
+      description: Optional. Drag screenshots here, or paste console / DevTools output.
+    validations:
+      required: false

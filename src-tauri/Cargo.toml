@@ -1,19 +1,25 @@
 [package]
-name = "jw-todo"
-version = "0.1.0"
-description = "电脑端待办清单与专注计时应用"
-authors = ["JAKEWAY"]
+name = "nestdo"
+version = "1.0.0"
+description = "Nestdo — local-first todo & focus app"
+authors = ["sunLemonade"]
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/sunLemonade/nestdo"
 
 [lib]
-name = "jw_todo_lib"
+name = "nestdo_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"

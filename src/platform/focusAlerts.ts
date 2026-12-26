@@ -4,6 +4,7 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification';
+import { messages, type Language } from '../i18n/messages';
 
 let audioContext: AudioContext | null = null;
 
@@ -23,7 +24,7 @@ function getAudioContext(): AudioContext | null {
   try {
     audioContext = new AudioContextCtor();
   } catch (error) {
-    console.error('创建提示音上下文失败', error);
+    console.error('Failed to create the chime audio context', error);
     return null;
   }
   return audioContext;
@@ -38,31 +39,33 @@ async function ensureNotificationPermission(): Promise<boolean> {
 }
 
 /**
- * 在用户点击开始时预热提示音与通知权限，
- * 以便倒计时归零时即使不在专注界面也能立即提醒。
+ * Warms up the chime audio context and notification permission on user action so
+ * reminders and countdown ends can alert even when the focus view is closed.
  */
 export function primeFocusAlerts(): void {
   const context = getAudioContext();
   if (context !== null && context.state === 'suspended') {
     void context.resume().catch((error: unknown) => {
-      console.error('恢复提示音上下文失败', error);
+      console.error('Failed to resume the chime audio context', error);
     });
   }
   if (isTauri()) {
     void ensureNotificationPermission().catch((error: unknown) => {
-      console.error('请求系统通知权限失败', error);
+      console.error('Failed to request notification permission', error);
     });
+  } else if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    void Notification.requestPermission().catch(() => undefined);
   }
 }
 
-function scheduleChime(context: AudioContext): void {
+interface ChimeNote {
+  frequency: number;
+  offset: number;
+  duration: number;
+}
+
+function scheduleNotes(context: AudioContext, notes: readonly ChimeNote[]): void {
   const startAt = context.currentTime + 0.02;
-  const notes = [
-    { frequency: 880, offset: 0, duration: 0.22 },
-    { frequency: 1174.66, offset: 0.24, duration: 0.22 },
-    { frequency: 880, offset: 0.48, duration: 0.22 },
-    { frequency: 1174.66, offset: 0.72, duration: 0.36 },
-  ];
   for (const note of notes) {
     const oscillator = context.createOscillator();
     const gain = context.createGain();
@@ -79,8 +82,19 @@ function scheduleChime(context: AudioContext): void {
   }
 }
 
-/** 播放倒计时归零的简短提示音。 */
-export function playFocusFinishedSound(): void {
+const FOCUS_CHIME: readonly ChimeNote[] = [
+  { frequency: 880, offset: 0, duration: 0.22 },
+  { frequency: 1174.66, offset: 0.24, duration: 0.22 },
+  { frequency: 880, offset: 0.48, duration: 0.22 },
+  { frequency: 1174.66, offset: 0.72, duration: 0.36 },
+];
+
+const REMINDER_CHIME: readonly ChimeNote[] = [
+  { frequency: 659.25, offset: 0, duration: 0.18 },
+  { frequency: 783.99, offset: 0.2, duration: 0.3 },
+];
+
+function playChime(notes: readonly ChimeNote[]): void {
   const context = getAudioContext();
   if (context === null) {
     return;
@@ -88,24 +102,41 @@ export function playFocusFinishedSound(): void {
   if (context.state === 'suspended') {
     context
       .resume()
-      .then(() => scheduleChime(context))
+      .then(() => scheduleNotes(context, notes))
       .catch((error: unknown) => {
-        console.error('播放提示音失败', error);
+        console.error('Failed to play the chime', error);
       });
     return;
   }
-  scheduleChime(context);
+  scheduleNotes(context, notes);
 }
 
-async function sendFocusFinishedNotification(todoText: string): Promise<void> {
-  const title = '专注时间到';
-  const body =
-    todoText.length > 0
-      ? `「${todoText}」的专注计时已结束，是否完成由你决定。`
-      : '专注计时已结束，是否完成由你决定。';
+/** Plays the short countdown-finished chime. */
+export function playFocusFinishedSound(): void {
+  playChime(FOCUS_CHIME);
+}
+
+/** Plays the reminder chime. */
+export function playReminderSound(): void {
+  playChime(REMINDER_CHIME);
+}
+
+async function sendSystemNotification(title: string, body: string): Promise<void> {
   if (!isTauri()) {
-    // 浏览器预览模式没有桌面通知插件，仅在控制台留下记录。
-    console.info(`${title}：${body}`);
+    if (typeof Notification !== 'undefined') {
+      try {
+        if (Notification.permission === 'granted') {
+          new Notification(title, { body });
+        } else if (Notification.permission === 'default') {
+          const permission = await Notification.requestPermission();
+          if (permission === 'granted') {
+            new Notification(title, { body });
+          }
+        }
+      } catch {
+        // Browser notifications are best-effort in the web demo.
+      }
+    }
     return;
   }
   try {
@@ -113,12 +144,28 @@ async function sendFocusFinishedNotification(todoText: string): Promise<void> {
       sendNotification({ title, body });
     }
   } catch (error) {
-    console.error('发送系统通知失败', error);
+    console.error('Failed to send a system notification', error);
   }
 }
 
 /** 倒计时归零：播放提示音并发送系统通知（不改动待办完成状态）。 */
-export function announceFocusFinished(todoText: string): void {
+export function announceFocusFinished(todoText: string, lang: Language): void {
+  const m = messages[lang];
   playFocusFinishedSound();
-  void sendFocusFinishedNotification(todoText);
+  const body =
+    todoText.length > 0
+      ? m['focus.notificationBody'].replace('{text}', todoText)
+      : m['focus.notificationBodyNoText'];
+  void sendSystemNotification(m['focus.notificationTitle'], body);
+}
+
+/** 待办提醒到点：播放提示音并发送系统通知。 */
+export function announceReminder(todoText: string, lang: Language): void {
+  const m = messages[lang];
+  playReminderSound();
+  const body =
+    todoText.length > 0
+      ? m['reminder.notificationBody'].replace('{text}', todoText)
+      : m['reminder.notificationBodyNoText'];
+  void sendSystemNotification(m['reminder.notificationTitle'], body);
 }

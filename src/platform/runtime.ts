@@ -22,8 +22,8 @@ class TauriStorage implements Storage {
 
 /** Browser-only fallback so the UI can be previewed with `pnpm dev` outside Tauri. */
 class BrowserPreviewStorage implements Storage {
-  private static readonly KEY = 'jw-todo:state';
-  private static readonly CORRUPT_KEY = 'jw-todo:state.corrupt';
+  private static readonly KEY = 'nestdo:state';
+  private static readonly CORRUPT_KEY = 'nestdo:state.corrupt';
 
   async load(): Promise<string | null> {
     return window.localStorage.getItem(BrowserPreviewStorage.KEY);

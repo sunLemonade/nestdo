@@ -1,4 +1,6 @@
-import { describeFocusProgress, type FocusProgress } from './core/todoCore';
+import { describeFocusView } from './i18n/format';
+import { useI18n } from './i18n';
+import type { FocusProgress } from './core/todoCore';
 
 interface FocusOverlayProps {
   progress: FocusProgress;
@@ -16,22 +18,23 @@ export function FocusOverlay({
   onEnd,
   onMinimize,
 }: FocusOverlayProps) {
-  const { paused, modeText, timeCaption, timeText, todoText } = describeFocusProgress(progress);
+  const { lang, t } = useI18n();
+  const { paused, modeText, timeCaption, timeText, todoText } = describeFocusView(lang, progress);
 
   return (
-    <div className="focus-overlay" role="dialog" aria-modal="true" aria-label="专注界面">
+    <div className="focus-overlay" role="dialog" aria-modal="true" aria-label={t('focus.overlayAria')}>
       <button
         className="focus-overlay-minimize"
         type="button"
         onClick={onMinimize}
-        title="退出专注界面，计时继续"
+        title={t('focus.minimizeTitle')}
       >
-        最小化
+        {t('focus.minimize')}
       </button>
       <div className="focus-overlay-body">
         <p className={`focus-overlay-mode${paused ? ' focus-overlay-mode--paused' : ''}`}>
           {modeText}
-          {paused ? ' · 已暂停' : ''}
+          {paused ? ` · ${t('focus.paused')}` : ''}
         </p>
         <h1 className="focus-overlay-todo">{todoText}</h1>
         <p className="focus-overlay-caption">{timeCaption}</p>
@@ -44,18 +47,18 @@ export function FocusOverlay({
             type="button"
             onClick={paused ? onResume : onPause}
           >
-            {paused ? '继续' : '暂停'}
+            {paused ? t('focus.resume') : t('focus.pause')}
           </button>
           <button
             className="focus-overlay-button focus-overlay-button--danger"
             type="button"
             onClick={onEnd}
           >
-            结束
+            {t('focus.end')}
           </button>
         </div>
         <p className="focus-overlay-hint">
-          {paused ? '计时已暂停，继续后接着走。' : '最小化专注界面不会结束计时。'}
+          {paused ? t('focus.hintPaused') : t('focus.hintRunning')}
         </p>
       </div>
     </div>

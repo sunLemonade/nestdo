@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Language } from './i18n';
 import { announceFocusFinished, primeFocusAlerts } from './platform/focusAlerts';
 import type {
   FocusProgress,
@@ -29,8 +30,9 @@ function useEscapeKey(enabled: boolean, onEscape: () => void): void {
 
 interface UseFocusSessionOptions {
   core: TodoCore;
-  /** Re-reads the 待办 list from TodoCore when the timed 待办 no longer exists. */
+  /** Re-reads the 待办 list and persisted state from TodoCore when something changed. */
   onTodosChanged: () => void;
+  lang: Language;
 }
 
 export interface FocusSession {
@@ -58,6 +60,7 @@ export interface FocusSession {
 export function useFocusSession({
   core,
   onTodosChanged,
+  lang,
 }: UseFocusSessionOptions): FocusSession {
   const [progress, setProgress] = useState<FocusProgress | null>(() => core.getFocusProgress());
   const [overlayOpen, setOverlayOpen] = useState(false);
@@ -67,6 +70,8 @@ export function useFocusSession({
     startupFinished === null ? null : (startupFinished.todo?.text ?? ''),
   );
   const startupAlertSentRef = useRef(false);
+  const langRef = useRef(lang);
+  langRef.current = lang;
   const timerActive = progress !== null;
 
   const openOverlay = useCallback(() => setOverlayOpen(true), []);
@@ -83,12 +88,16 @@ export function useFocusSession({
   }, [core]);
 
   /** 倒计时到点（运行中归零或启动恢复发现关闭期间到点）：显示提示并发出提醒。 */
-  const showFocusFinished = useCallback((todoText: string) => {
-    setProgress(null);
-    setOverlayOpen(false);
-    setFinishedNotice(todoText);
-    announceFocusFinished(todoText);
-  }, []);
+  const showFocusFinished = useCallback(
+    (todoText: string) => {
+      setProgress(null);
+      setOverlayOpen(false);
+      setFinishedNotice(todoText);
+      announceFocusFinished(todoText, langRef.current);
+      onTodosChanged();
+    },
+    [onTodosChanged],
+  );
 
   // Ticks only while a 专注计时 is active; time math always comes from TodoCore's check.
   useEffect(() => {
@@ -112,7 +121,7 @@ export function useFocusSession({
           setOverlayOpen(false);
         }
       } catch (error) {
-        console.error('检查专注计时失败', error);
+        console.error('Failed to check the focus timer', error);
       }
       if (!cancelled) {
         timeoutId = window.setTimeout(() => {
@@ -165,7 +174,10 @@ export function useFocusSession({
     try {
       return await core.startFocus(id, options);
     } catch (error) {
-      console.error(options.replace === true ? '替换专注计时失败' : '开始专注计时失败', error);
+      console.error(
+        options.replace === true ? 'Failed to replace the focus timer' : 'Failed to start the focus timer',
+        error,
+      );
       return null;
     }
   };
@@ -184,6 +196,7 @@ export function useFocusSession({
       setReplaceTargetId(null);
       setProgress(core.getFocusProgress());
       setOverlayOpen(true);
+      onTodosChanged();
       return;
     }
     if (result.error === 'ACTIVE_FOCUS_TIMER') {
@@ -208,6 +221,7 @@ export function useFocusSession({
     if (result.ok) {
       setProgress(core.getFocusProgress());
       setOverlayOpen(true);
+      onTodosChanged();
     } else if (result.error === 'TODO_NOT_FOUND') {
       resyncAfterMissingTodo();
     }
@@ -231,19 +245,20 @@ export function useFocusSession({
   };
 
   const pauseFocus = (): Promise<void> =>
-    runFocusTimerAction(() => core.pauseFocus(), '暂停专注计时失败');
+    runFocusTimerAction(() => core.pauseFocus(), 'Failed to pause the focus timer');
 
   const resumeFocus = (): Promise<void> =>
-    runFocusTimerAction(() => core.resumeFocus(), '继续专注计时失败');
+    runFocusTimerAction(() => core.resumeFocus(), 'Failed to resume the focus timer');
 
   const endFocus = async (): Promise<void> => {
     try {
       await core.endFocus();
     } catch (error) {
-      console.error('结束专注计时失败', error);
+      console.error('Failed to end the focus timer', error);
     }
     setProgress(core.getFocusProgress());
     setOverlayOpen(false);
+    onTodosChanged();
   };
 
   return {

@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    jw_todo_lib::run();
+    nestdo_lib::run();
 }

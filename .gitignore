@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-demo/
+_site/
 src-tauri/target/
 src-tauri/gen/
 *.local

@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nestdo — Local-first todos &amp; focus</title>
+    <meta
+      name="description"
+      content="Nestdo is a free, open-source, local-first todo and focus timer app. Nested tasks, projects, tags, reminders, recurring tasks, statistics and a built-in focus timer. Your data never leaves your device."
+    />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <a class="brand" href="#top">
+        <img src="./app-icon.png" alt="" width="32" height="32" />
+        <span>Nestdo</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#download">Download</a>
+        <a href="https://github.com/sunLemonade/nestdo" rel="noopener">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">Free &amp; open source · MIT</p>
+          <h1>Todos that stay on your device.</h1>
+          <p class="lead">
+            Nestdo is a fast, local-first todo app with nested tasks, projects, tags, reminders,
+            recurring tasks, statistics and a built-in focus timer — for Windows, macOS and Linux.
+            No account. No cloud. No subscriptions.
+          </p>
+          <div class="hero-actions">
+            <a class="button button--primary" href="https://github.com/sunLemonade/nestdo/releases/latest" rel="noopener">
+              Download for desktop
+            </a>
+            <a class="button" href="./demo/">Try the web demo</a>
+            <a class="button button--ghost" href="https://github.com/sunLemonade/nestdo" rel="noopener">
+              ★ Star on GitHub
+            </a>
+          </div>
+          <p class="hero-note">
+            English &amp; 简体中文 · Light &amp; dark theme · Runs offline · Your data is a single JSON file you own.
+          </p>
+        </div>
+        <div class="hero-shot">
+          <img src="./screenshots/app-light.png" alt="Nestdo Today view with nested tasks, priorities, due dates and tags" />
+        </div>
+      </section>
+
+      <section id="features" class="section">
+        <h2 class="section-title">Everything a daily driver needs</h2>
+        <p class="section-lead">Small, focused and fast — without turning into a project management suite.</p>
+        <div class="features">
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">🌿</div>
+            <h3>Nested tasks, up to 7 levels</h3>
+            <p>Break big goals into subtasks with Tab / Shift+Tab, drag to reorder siblings, and keep the tree readable.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">🗂️</div>
+            <h3>Inbox, Today, Upcoming, Calendar</h3>
+            <p>Smart lists show what matters now. Projects with colors and multi-select tags organize everything else.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">⏰</div>
+            <h3>Due dates, reminders &amp; recurrence</h3>
+            <p>Optional times, one-shot reminders with chime and system notification, and recurring rules (daily, weekdays, weekly, monthly, every N days).</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">🎯</div>
+            <h3>Focus timer on every task</h3>
+            <p>Scroll over a task's time button to set 0–120 minutes, start a countdown or count-up session, pause, and enter a calm full-screen focus view.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">📊</div>
+            <h3>Statistics &amp; streaks</h3>
+            <p>Completed tasks and focus time for today, the last 7 days and all time, a 12-week heatmap and your active-day streak.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">🔒</div>
+            <h3>Local-first &amp; private</h3>
+            <p>No account, no telemetry, no network required. State is stored atomically in a local JSON file; export and import any time.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">⌨️</div>
+            <h3>Keyboard-first &amp; desktop-native</h3>
+            <p><kbd>Ctrl</kbd>+<kbd>N</kbd> quick add, <kbd>Ctrl</kbd>+<kbd>F</kbd> search, a global shortcut to summon the window, tray minimize and auto-update.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">🌗</div>
+            <h3>Bilingual &amp; themed</h3>
+            <p>English and 简体中文, light / dark / follow-system themes, and a responsive layout for any window size.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="screenshots" class="section section--alt">
+        <h2 class="section-title">A look inside</h2>
+        <div class="gallery">
+          <figure class="shot shot--wide">
+            <img src="./screenshots/stats.png" alt="Statistics view with totals, streak and a 12-week heatmap" loading="lazy" />
+            <figcaption>Statistics: totals, streak and a 12-week heatmap</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="./screenshots/calendar.png" alt="Calendar view with tasks shown on their due dates" loading="lazy" />
+            <figcaption>Calendar with due dates and a day agenda</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="./screenshots/app-dark.png" alt="Nestdo in dark theme" loading="lazy" />
+            <figcaption>Dark theme</figcaption>
+          </figure>
+          <figure class="shot shot--wide">
+            <img src="./screenshots/editor.png" alt="Inline task editor with project, priority, due date, repeat, focus duration and tags" loading="lazy" />
+            <figcaption>Inline editor: project, priority, due date, repeat, focus time, tags</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section id="download" class="section">
+        <h2 class="section-title">Download Nestdo</h2>
+        <p class="section-lead">
+          Version 1.0.0 — grab the installer for your platform from the
+          <a href="https://github.com/sunLemonade/nestdo/releases/latest" rel="noopener">latest GitHub release</a>,
+          or try the <a href="./demo/">web demo</a> in your browser first.
+        </p>
+        <div class="platforms">
+          <article class="platform">
+            <h3>Windows 10 / 11</h3>
+            <p>x64 installer (.exe) or MSI package (WebView2 required; already present on Windows 11).</p>
+            <a class="button" href="https://github.com/sunLemonade/nestdo/releases/latest" rel="noopener">Download .exe</a>
+          </article>
+          <article class="platform">
+            <h3>macOS</h3>
+            <p>Separate .dmg builds for Apple Silicon (aarch64) and Intel (x64).</p>
+            <a class="button" href="https://github.com/sunLemonade/nestdo/releases/latest" rel="noopener">Download .dmg</a>
+          </article>
+          <article class="platform">
+            <h3>Linux</h3>
+            <p>AppImage, .deb or .rpm for x64 desktops (WebKitGTK 4.1).</p>
+            <a class="button" href="https://github.com/sunLemonade/nestdo/releases/latest" rel="noopener">Download for Linux</a>
+          </article>
+        </div>
+        <p class="notice">
+          <strong>Unsigned builds:</strong> v1.0.0 is not code-signed yet, so Windows SmartScreen may ask you to confirm
+          “Run anyway” and macOS Gatekeeper may block the first launch (right-click the app → Open, or see the README).
+          Desktop builds update themselves from GitHub Releases.
+        </p>
+      </section>
+
+      <section class="section section--cta">
+        <h2 class="section-title">Built in the open</h2>
+        <p class="section-lead">
+          Nestdo is MIT-licensed and developed on GitHub. Bug reports, ideas, translations and pull requests are welcome.
+        </p>
+        <div class="hero-actions hero-actions--center">
+          <a class="button button--primary" href="https://github.com/sunLemonade/nestdo" rel="noopener">View source &amp; star</a>
+          <a class="button" href="https://github.com/sunLemonade/nestdo/blob/main/CONTRIBUTING.md" rel="noopener">Contributing guide</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <span>© 2026 sunLemonade · MIT License</span>
+        <nav class="footer-links" aria-label="Footer">
+          <a href="https://github.com/sunLemonade/nestdo/releases" rel="noopener">Releases</a>
+          <a href="https://github.com/sunLemonade/nestdo/blob/main/README.md" rel="noopener">README</a>
+          <a href="./demo/">Web demo</a>
+          <a href="https://github.com/sunLemonade/nestdo/blob/main/SECURITY.md" rel="noopener">Security</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

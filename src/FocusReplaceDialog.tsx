@@ -1,3 +1,5 @@
+import { useI18n } from './i18n';
+
 interface FocusReplaceDialogProps {
   timedTodoText: string | null;
   replaceTargetText: string | null;
@@ -12,6 +14,11 @@ export function FocusReplaceDialog({
   onCancel,
   onConfirm,
 }: FocusReplaceDialogProps) {
+  const { t } = useI18n();
+  const timed =
+    timedTodoText !== null ? `「${timedTodoText}」` : t('focus.replacedTimedFallback');
+  const target =
+    replaceTargetText !== null ? `「${replaceTargetText}」` : t('focus.replacedTargetFallback');
   return (
     <div
       className="confirm-backdrop"
@@ -28,24 +35,18 @@ export function FocusReplaceDialog({
         aria-labelledby="replace-focus-title"
         aria-describedby="replace-focus-desc"
       >
-        <h2 id="replace-focus-title">已有进行中的专注计时</h2>
-        <p id="replace-focus-desc">
-          {`当前正在专注${
-            timedTodoText !== null ? `「${timedTodoText}」` : '其他待办'
-          }。是否结束当前计时并开始${
-            replaceTargetText !== null ? `「${replaceTargetText}」` : '新的专注'
-          }？`}
-        </p>
+        <h2 id="replace-focus-title">{t('focus.replacedTitle')}</h2>
+        <p id="replace-focus-desc">{t('focus.replacedDesc', { timed, target })}</p>
         <div className="confirm-actions">
           <button className="todo-action" type="button" onClick={onCancel} autoFocus>
-            取消
+            {t('form.cancel')}
           </button>
           <button
             className="todo-action todo-action--primary"
             type="button"
             onClick={onConfirm}
           >
-            结束并开始
+            {t('focus.replaceConfirm')}
           </button>
         </div>
       </div>

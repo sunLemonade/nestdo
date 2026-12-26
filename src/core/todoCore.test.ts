@@ -80,12 +80,35 @@ function expectOrderKeysAscending(core: TodoCore, orderedIds: string[]): void {
   }
 }
 
+const DEFAULT_SETTINGS = { language: 'system', theme: 'system', minimizeToTray: true };
+
 const TODO_DEFAULTS = {
   parentId: null,
+  projectId: null,
   completed: false,
   completedAt: null,
   focusMinutes: 5,
-} as const;
+  note: '',
+  priority: 'none' as const,
+  dueDate: null,
+  dueTime: null,
+  reminderAt: null,
+  reminderFired: false,
+  tagIds: [] as string[],
+  recurrence: null,
+};
+
+const EMPTY_STATE = {
+  schemaVersion: 2,
+  todos: [],
+  projects: [],
+  tags: [],
+  completions: [],
+  focusSessions: [],
+  settings: DEFAULT_SETTINGS,
+  inputFocusMinutes: 5,
+  focusTimer: null,
+};
 
 function savedTodo(overrides: Partial<Todo> & Pick<Todo, 'id' | 'text' | 'order'>): Todo {
   return {
@@ -111,12 +134,22 @@ function todoFixture(
   };
 }
 
-function savedState(todos: unknown[], focusTimer: unknown = null): string {
+function savedState(
+  todos: unknown[],
+  focusTimer: unknown = null,
+  extras: Record<string, unknown> = {},
+): string {
   return JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 2,
     todos,
+    projects: [],
+    tags: [],
+    completions: [],
+    focusSessions: [],
+    settings: DEFAULT_SETTINGS,
     inputFocusMinutes: 5,
     focusTimer,
+    ...extras,
   });
 }
 
@@ -172,12 +205,7 @@ describe('TodoCore', () => {
 
     const core = await makeCore(storage);
 
-    expect(core.getState()).toEqual({
-      schemaVersion: 1,
-      todos: [],
-      inputFocusMinutes: 5,
-      focusTimer: null,
-    });
+    expect(core.getState()).toEqual(EMPTY_STATE);
   });
 
   it('adds a trimmed top-level 待办 with its 专注时长', async () => {
@@ -232,7 +260,7 @@ describe('TodoCore', () => {
 
     expect(storage.saveCount).toBe(1);
     const saved = JSON.parse(storage.snapshot() as string);
-    expect(saved.schemaVersion).toBe(1);
+    expect(saved.schemaVersion).toBe(2);
     expect(saved.inputFocusMinutes).toBe(5);
     expect(saved.focusTimer).toBeNull();
     expect(saved.todos).toHaveLength(1);
@@ -259,7 +287,7 @@ describe('TodoCore', () => {
       ['第二件', 10],
     ]);
     expect(restarted.getState().inputFocusMinutes).toBe(5);
-    expect(restarted.getState().schemaVersion).toBe(1);
+    expect(restarted.getState().schemaVersion).toBe(2);
     expect(restarted.getState().focusTimer).toBeNull();
   });
 
@@ -309,12 +337,7 @@ describe('TodoCore', () => {
 
     for (const raw of invalidRecords) {
       const core = await makeCore(new MemoryStorage(raw));
-      expect(core.getState()).toEqual({
-        schemaVersion: 1,
-        todos: [],
-        inputFocusMinutes: 5,
-        focusTimer: null,
-      });
+      expect(core.getState()).toEqual(EMPTY_STATE);
     }
   });
 
@@ -329,6 +352,7 @@ describe('TodoCore', () => {
     expect(result).toEqual({
       ok: true,
       todo: { ...before, completed: true, completedAt: 12_345 },
+      recurred: false,
     });
     const after = core.getTodos()[0];
     expect(after).toMatchObject({
@@ -683,6 +707,21 @@ describe('TodoCore', () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.todo).toEqual({
+        ...savedTodo({
+          id: 'a1',
+          text: '新文字',
+          parentId: 'a',
+          order: 2,
+          completed: true,
+          completedAt: 5_000,
+          focusMinutes: 25,
+        }),
+      });
+    }
+
+    const restarted = await makeCore(new MemoryStorage(storage.snapshot()));
+    expect(restarted.getTodos().find((todo) => todo.id === 'a1')).toEqual(
+      savedTodo({
         id: 'a1',
         text: '新文字',
         parentId: 'a',
@@ -690,19 +729,8 @@ describe('TodoCore', () => {
         completed: true,
         completedAt: 5_000,
         focusMinutes: 25,
-      });
-    }
-
-    const restarted = await makeCore(new MemoryStorage(storage.snapshot()));
-    expect(restarted.getTodos().find((todo) => todo.id === 'a1')).toEqual({
-      id: 'a1',
-      text: '新文字',
-      parentId: 'a',
-      order: 2,
-      completed: true,
-      completedAt: 5_000,
-      focusMinutes: 25,
-    });
+      }),
+    );
   });
 
   it('does not expose internal state through returned snapshots', async () => {
@@ -2196,12 +2224,7 @@ describe('层级', () => {
 });
 
 describe('持久化与恢复', () => {
-  const emptyState = {
-    schemaVersion: 1,
-    todos: [],
-    inputFocusMinutes: 5,
-    focusTimer: null,
-  };
+  const emptyState = EMPTY_STATE;
 
   describe('缺失与损坏的数据文件', () => {
     it('starts with an empty state and writes no backup when the data file is missing', async () => {
@@ -2374,11 +2397,20 @@ describe('持久化与恢复', () => {
 
       const core = await makeCore(storage, clock);
 
-      expect(core.getState()).toEqual({
-        schemaVersion: 1,
+      expect(core.getState()).toMatchObject({
+        schemaVersion: 2,
         todos: [timedTodo, doneTodo],
         inputFocusMinutes: 5,
         focusTimer: null,
+      });
+      expect(core.getState().focusSessions).toHaveLength(1);
+      expect(core.getState().focusSessions[0]).toMatchObject({
+        todoId: 'todo-1',
+        text: '写周报',
+        startedAt: 1_000,
+        endedAt: 421_000,
+        elapsedMs: 300_000,
+        plannedMinutes: 5,
       });
       expect(core.getFocusProgress()).toBeNull();
       expect(storage.saveCount).toBe(1);
@@ -2667,8 +2699,13 @@ describe('持久化与恢复', () => {
 
       expect(restarted.getState()).toEqual(stateBeforeRestart);
       expect(restarted.getState()).toEqual({
-        schemaVersion: 1,
+        schemaVersion: 2,
         todos: [added.todo],
+        projects: [],
+        tags: [],
+        completions: [],
+        focusSessions: [],
+        settings: DEFAULT_SETTINGS,
         inputFocusMinutes: 15,
         focusTimer: {
           todoId: added.todo.id,
